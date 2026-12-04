@@ -29,6 +29,7 @@
     "allow-open-data-dir",
     "allow-capture-close",
     "allow-capture-slice",
+    "allow-capture-preview-log",
     "allow-capture-export",
     "allow-check-update",
     "allow-set-update-check",

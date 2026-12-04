@@ -720,12 +720,15 @@
     host.style.pointerEvents = "auto"; // no hover highlight on posts while shooting
     try {
       say("캡쳐: 범위 확인 중…");
+      const t0 = performance.now();
       const { keys, cut } = await scan(top, bottom, P);
+      const scanMs = performance.now() - t0;
       if (abort) return;
       if (!keys.length) throw new Error("게시물을 읽지 못했다");
 
       await call("capture_begin");
       begun = true;
+      const t1 = performance.now();
       const firstArt = await findArticle(top);
       if (!firstArt) throw new Error("첫 게시물을 다시 찾지 못했다");
       const link = linkOf(firstArt);
@@ -768,6 +771,8 @@
         people: P.ids.size,
         cut: cut || cur.i < keys.length,
         cancel: false,
+        scanMs,
+        shootMs: performance.now() - t1,
       });
       finished = true;
       stop();

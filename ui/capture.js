@@ -40,16 +40,26 @@
     const anon = anonEl.checked;
     const out = [];
     const total = anon ? meta.h : meta.plain_h || meta.h;
+    // Where the time goes (ms), for the log: slice calls, PNG decode, draw.
+    const t = { ipc: 0, decode: 0, draw: 0 };
+    const t0 = performance.now();
     try {
       for (let y = 0; y < total; y += SLICE) {
         const h = Math.min(SLICE, total - y);
-        const bmp = await createImageBitmap(bytes(await invoke("capture_slice", { anon, y, h })));
+        let at = performance.now();
+        const buf = await invoke("capture_slice", { anon, y, h });
+        t.ipc += performance.now() - at;
+        at = performance.now();
+        const bmp = await createImageBitmap(bytes(buf));
+        t.decode += performance.now() - at;
         if (my !== seq) return;
+        at = performance.now();
         const c = document.createElement("canvas");
         c.width = bmp.width;
         c.height = bmp.height;
         c.getContext("2d").drawImage(bmp, 0, 0);
         c.style.width = `${meta.css_w}px`;
+        t.draw += performance.now() - at;
         out.push(c);
       }
     } catch (e) {
@@ -57,6 +67,14 @@
       return;
     }
     viewEl.replaceChildren(...out);
+    const r = Math.round;
+    invoke("capture_preview_log", {
+      slices: out.length,
+      ipcMs: r(t.ipc),
+      decodeMs: r(t.decode),
+      drawMs: r(t.draw),
+      totalMs: r(performance.now() - t0),
+    }).catch(() => {});
     const who = anon ? ` · ${meta.people}명 익명 처리` : " · 원본";
     infoEl.textContent = who.slice(3) + (meta.cut ? " · 끝 게시물까지 못 감 (최대 150개, 크기 한도 또는 페이지 끝)" : "");
   }
