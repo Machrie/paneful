@@ -4,6 +4,9 @@
 // - Videos: the page plays them through blob: streams, so the mp4 URL is read
 //   from API responses the page has already received (no extra requests).
 //   The highest-bitrate video/mp4 variant per media id is kept.
+//   The <video> poster names the media: ext_tw_video_thumb/<id>, or for a
+//   video with its own uploaded thumbnail, media/<key> (the same key as the
+//   media entity's media_url_https). Last resort: the post's only video.
 // Saving happens only on a trusted click; Rust fetches the file without
 // cookies. Panels have no IPC: the click opens a trigger URL that the
 // panel's new-window handler intercepts.
@@ -18,13 +21,20 @@
   const IMG_RE = /^https:\/\/pbs\.twimg\.com\/media\//;
   const POSTER_RE = /\/(?:ext_tw_video_thumb|amplify_video_thumb)\/(\d+)\//;
   const GIF_POSTER_RE = /\/tweet_video_thumb\/([A-Za-z0-9_-]+)\./;
+  // Custom thumbnail: pbs.twimg.com/media/<key>?format=… or …/<key>.jpg
+  const THUMB_RE = /^https:\/\/pbs\.twimg\.com\/media\/([A-Za-z0-9_-]+)/;
   const STATUS_RE = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/(?:photo|video)\/(\d))?/;
 
   // ------------------------------------------------ video variants
-  const videos = new Map(); // media id or gif key -> best mp4 url
+  const videos = new Map(); // media id, gif key or thumbnail key -> best mp4 url
+  const byPost = new Map(); // post id -> [mp4 url] (each video of the post)
   const MAX_VIDEOS = 2000;
 
-  function remember(media) {
+  function cap(m) {
+    if (m.size > MAX_VIDEOS) m.delete(m.keys().next().value);
+  }
+
+  function remember(media, post) {
     const vi = media && media.video_info;
     if (!vi || !Array.isArray(vi.variants)) return;
     let best = null;
@@ -37,19 +47,37 @@
     if (id) videos.set(id, best.url);
     const gif = /\/tweet_video\/([A-Za-z0-9_-]+)\.mp4/.exec(best.url);
     if (gif) videos.set(gif[1], best.url);
-    if (videos.size > MAX_VIDEOS) videos.delete(videos.keys().next().value);
+    const thumb = typeof media.media_url_https === "string" && THUMB_RE.exec(media.media_url_https);
+    if (thumb) videos.set(thumb[1], best.url);
+    cap(videos);
+    if (post) {
+      const list = byPost.get(post) || [];
+      if (!list.includes(best.url)) list.push(best.url);
+      byPost.set(post, list);
+      cap(byPost);
+    }
   }
 
-  function walk(o, depth) {
+  // The post an object belongs to: a GraphQL tweet result ({rest_id, legacy})
+  // or a legacy tweet ({id_str, extended_entities}). Media entities carry
+  // their own id_str but no extended_entities, so they keep the outer id.
+  function postIdOf(o, outer) {
+    if (typeof o.rest_id === "string" && o.legacy) return o.rest_id;
+    if (typeof o.id_str === "string" && o.extended_entities) return o.id_str;
+    return outer;
+  }
+
+  function walk(o, depth, post) {
     if (!o || typeof o !== "object" || depth > 60) return;
     if (Array.isArray(o)) {
-      for (const x of o) walk(x, depth + 1);
+      for (const x of o) walk(x, depth + 1, post);
       return;
     }
-    if (o.video_info) remember(o);
+    post = postIdOf(o, post);
+    if (o.video_info) remember(o, post);
     for (const k in o) {
       const v = o[k];
-      if (v && typeof v === "object") walk(v, depth + 1);
+      if (v && typeof v === "object") walk(v, depth + 1, post);
     }
   }
 
@@ -122,8 +150,15 @@
     if (!v) return null;
     if (/^https:\/\/video\.twimg\.com\/.+\.mp4/.test(v.src)) return { box, src: v.src };
     const poster = v.poster || "";
-    const m = POSTER_RE.exec(poster) || GIF_POSTER_RE.exec(poster);
-    return { box, src: (m && videos.get(m[1])) || null };
+    const m = POSTER_RE.exec(poster) || GIF_POSTER_RE.exec(poster) || THUMB_RE.exec(poster);
+    let src = (m && videos.get(m[1])) || null;
+    if (!src) {
+      // Last resort: the post has exactly one video (several: can't tell which).
+      const s = statusOf(box);
+      const list = s && byPost.get(s[2]);
+      if (list && list.length === 1) src = list[0];
+    }
+    return { box, src };
   }
 
   function statusOf(box) {
