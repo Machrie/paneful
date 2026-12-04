@@ -24,6 +24,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{Mutex, OnceLock},
+    time::Instant,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -64,6 +65,27 @@ struct Session {
     label: String,
     next: u32,
     parts: Vec<Part>,
+    t: Timing,
+}
+
+/// Where the time of one capture goes, for the log (ms).
+#[derive(Default)]
+struct Timing {
+    begun: Option<Instant>,
+    shots: u32,
+    dropped: u32,
+    /// The OS screenshot (snap.rs), PNG encode inside it included.
+    snap_ms: f64,
+    /// Decoding that PNG and cutting the crops out.
+    decode_ms: f64,
+    snap_max_ms: f64,
+    png_bytes: u64,
+    /// Size of the last screenshot, px.
+    shot_px: (u32, u32),
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
 
 struct Done {
@@ -327,7 +349,12 @@ fn panel_only(wv: &Webview) -> Result<(), String> {
 #[tauri::command]
 pub async fn capture_begin(webview: Webview) -> Result<(), String> {
     panel_only(&webview)?;
-    *session().lock().unwrap() = Some(Session { label: webview.label().to_string(), next: 1, parts: vec![] });
+    *session().lock().unwrap() = Some(Session {
+        label: webview.label().to_string(),
+        next: 1,
+        parts: vec![],
+        t: Timing { begun: Some(Instant::now()), ..Default::default() },
+    });
     Ok(())
 }
 
@@ -361,13 +388,19 @@ pub async fn capture_shot(
             return Err("no capture in progress".into());
         }
     }
+    let t0 = Instant::now();
     let png = snap::png(&webview).await?;
-    let imgs = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<Img>, String> {
+    let snap_ms = ms(t0);
+    let png_bytes = png.len() as u64;
+    let t1 = Instant::now();
+    let (imgs, shot_px) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<Img>, (u32, u32)), String> {
         let shot = decode_rgba(&png)?;
-        Ok(crops.into_iter().filter_map(|c| crop(&shot, view_w, c)).collect())
+        let px = (shot.w, shot.h);
+        Ok((crops.into_iter().filter_map(|c| crop(&shot, view_w, c)).collect(), px))
     })
     .await
     .map_err(|e| e.to_string())??;
+    let decode_ms = ms(t1);
     if imgs.is_empty() {
         return Err("nothing to crop".into());
     }
@@ -375,6 +408,12 @@ pub async fn capture_shot(
     let s = guard.as_mut().filter(|s| s.label == webview.label()).ok_or("no capture in progress")?;
     let id = s.next;
     s.next += 1;
+    s.t.shots += 1;
+    s.t.snap_ms += snap_ms;
+    s.t.snap_max_ms = s.t.snap_max_ms.max(snap_ms);
+    s.t.decode_ms += decode_ms;
+    s.t.png_bytes += png_bytes;
+    s.t.shot_px = shot_px;
     for img in imgs {
         s.parts.push(Part { shot: id, anon, link, img });
     }
@@ -388,6 +427,7 @@ pub async fn capture_drop(webview: Webview, id: u32) -> Result<(), String> {
     panel_only(&webview)?;
     if let Some(s) = session().lock().unwrap().as_mut().filter(|s| s.label == webview.label()) {
         s.parts.retain(|p| p.shot != id);
+        s.t.dropped += 1;
     }
     Ok(())
 }
@@ -408,6 +448,7 @@ struct Preview {
 
 /// Stack the crops and open the preview. Called with `cancel` to just end.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn capture_finish(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -416,9 +457,12 @@ pub async fn capture_finish(
     people: u32,
     cut: bool,
     cancel: bool,
+    // Panel side (capture.js), ms: the range scan and the shooting loop.
+    scan_ms: Option<f64>,
+    shoot_ms: Option<f64>,
 ) -> Result<(), String> {
     panel_only(&webview)?;
-    let s = {
+    let mut s = {
         let mut g = session().lock().unwrap();
         match g.take() {
             Some(s) if s.label == webview.label() => s,
@@ -431,6 +475,8 @@ pub async fn capture_finish(
     if cancel {
         return Ok(());
     }
+    let t = std::mem::take(&mut s.t);
+    let t_finish = Instant::now();
     let (anon, plain, scale) = tauri::async_runtime::spawn_blocking(move || {
         let anon = stack(s.parts.iter().filter(|p| p.anon).map(|p| &p.img));
         let plain = stack(s.parts.iter().filter(|p| !p.anon && !p.link).map(|p| &p.img));
@@ -461,6 +507,7 @@ pub async fn capture_finish(
     })
     .await
     .map_err(|e| e.to_string())?;
+    let finish_ms = ms(t_finish);
     let (Some(anon), Some(plain), scale) = (anon, plain, scale) else {
         return Err("nothing captured".into());
     };
@@ -471,6 +518,24 @@ pub async fn capture_finish(
     let css_w = if scale.is_finite() && scale > 0.0 { anon.w as f64 / scale } else { css_w };
     let preview = Preview { w: anon.w, h: anon.h, plain_h: plain.h, css_w: css_w * zoom, people, cut };
     log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
+    log::info!(
+        "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px, \
+         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
+        scan_ms.unwrap_or(-1.0),
+        shoot_ms.unwrap_or(-1.0),
+        t.begun.map(ms).unwrap_or(-1.0),
+        t.shots,
+        t.dropped,
+        t.shot_px.0,
+        t.shot_px.1,
+        t.snap_ms,
+        t.snap_ms / t.shots.max(1) as f64,
+        t.snap_max_ms,
+        t.png_bytes / 1024,
+        t.decode_ms,
+        finish_ms,
+    );
+    *preview_t().lock().unwrap() = Some(Instant::now());
     *done().lock().unwrap() = Some(Done { anon, plain });
 
     *state.help.lock().unwrap() = false;
@@ -506,18 +571,40 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     }
 }
 
+/// When the preview event went out, for the preview's timing line.
+fn preview_t() -> &'static Mutex<Option<Instant>> {
+    static T: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
 /// Rows of the finished image as PNG, for the preview.
 #[tauri::command]
 pub async fn capture_slice(anon: bool, y: u32, h: u32) -> Result<tauri::ipc::Response, String> {
+    let t0 = Instant::now();
     let part = {
         let d = done().lock().unwrap();
         let d = d.as_ref().ok_or("no capture")?;
         rows(if anon { &d.anon } else { &d.plain }, y, h.min(8000))
     };
+    let (w, rh) = (part.w, part.h);
     let png = tauri::async_runtime::spawn_blocking(move || encode_png(&part))
         .await
         .map_err(|e| e.to_string())??;
+    log::info!("capture slice: y {y}, {w}x{rh} px -> {} KB png in {:.0} ms", png.len() / 1024, ms(t0));
     Ok(tauri::ipc::Response::new(png))
+}
+
+/// The preview finished drawing (ui/capture.js), ms per stage summed over
+/// its slices: waiting on `capture_slice` (encode + IPC), decoding the PNG
+/// in the page, drawing it. Log only.
+#[tauri::command]
+pub async fn capture_preview_log(slices: u32, ipc_ms: f64, decode_ms: f64, draw_ms: f64, total_ms: f64) -> Result<(), String> {
+    let since = preview_t().lock().unwrap().map(ms).unwrap_or(-1.0);
+    log::info!(
+        "capture preview: {slices} slices, slice calls {ipc_ms:.0} ms, page decode {decode_ms:.0} ms, draw {draw_ms:.0} ms, \
+         render total {total_ms:.0} ms (since finish {since:.0} ms)"
+    );
+    Ok(())
 }
 
 /// `action`: save, copy or both. `name`: file name stem. Returns the saved

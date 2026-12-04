@@ -38,6 +38,7 @@ fn main() {
             "capture_finish",
             "capture_close",
             "capture_slice",
+            "capture_preview_log",
             "capture_export",
             "check_update",
             "set_update_check",

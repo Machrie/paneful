@@ -2175,6 +2175,7 @@ pub fn run() {
             capture::capture_finish,
             capture::capture_close,
             capture::capture_slice,
+            capture::capture_preview_log,
             capture::capture_export,
             check_update,
             set_update_check,
