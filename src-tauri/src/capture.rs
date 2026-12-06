@@ -79,6 +79,11 @@ struct Timing {
     /// Decoding that PNG and cutting the crops out.
     decode_ms: f64,
     snap_max_ms: f64,
+    /// Parts of `snap_ms` (snap.rs): reaching the main thread, the OS
+    /// taking the picture, reading its bytes. The rest is the way back.
+    wait_ms: f64,
+    take_ms: f64,
+    read_ms: f64,
     png_bytes: u64,
     /// Size of the last screenshot, px.
     shot_px: (u32, u32),
@@ -391,7 +396,7 @@ pub async fn capture_shot(
         }
     }
     let t0 = Instant::now();
-    let snap::Shot { png, via } = snap::png(&webview).await?;
+    let snap::Shot { png, via, wait_ms, take_ms, read_ms } = snap::png(&webview).await?;
     let snap_ms = ms(t0);
     let png_bytes = png.len() as u64;
     let t1 = Instant::now();
@@ -417,6 +422,9 @@ pub async fn capture_shot(
     s.t.png_bytes += png_bytes;
     s.t.shot_px = shot_px;
     s.t.via = via;
+    s.t.wait_ms += wait_ms;
+    s.t.take_ms += take_ms;
+    s.t.read_ms += read_ms;
     for img in imgs {
         s.parts.push(Part { shot: id, anon, link, img });
     }
@@ -523,7 +531,7 @@ pub async fn capture_finish(
     log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
     log::info!(
         "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px via {}, \
-         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
+         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png; main thread wait {:.0}, take {:.0}, read {:.0}, back {:.0}), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
         scan_ms.unwrap_or(-1.0),
         shoot_ms.unwrap_or(-1.0),
         t.begun.map(ms).unwrap_or(-1.0),
@@ -536,6 +544,10 @@ pub async fn capture_finish(
         t.snap_ms / t.shots.max(1) as f64,
         t.snap_max_ms,
         t.png_bytes / 1024,
+        t.wait_ms,
+        t.take_ms,
+        t.read_ms,
+        (t.snap_ms - t.wait_ms - t.take_ms - t.read_ms).max(0.0),
         t.decode_ms,
         finish_ms,
     );
