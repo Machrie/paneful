@@ -35,6 +35,8 @@ tauri-plugin-clipboard-manager = "2"
 # Post capture: decode screenshots, crop, stack and encode. Already in the
 # tree through tauri.
 png = "0.18"
+# Windows screenshot comes back as base64 (snap.rs). Already in the tree.
+base64 = "0.23"
 # Show/hide toggle that works while another app has focus.
 tauri-plugin-global-shortcut = "2"
 # Folder picker for the save folder in settings (used from Rust only).

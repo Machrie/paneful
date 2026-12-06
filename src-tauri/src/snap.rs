@@ -1,7 +1,11 @@
 //! Screenshot of what one panel webview shows right now (its viewport), as
 //! PNG bytes. Tauri has no API for this, so each OS gets its own:
 //!
-//! - Windows: `ICoreWebView2::CapturePreview` (PNG into a memory stream)
+//! - Windows: DevTools protocol `Page.captureScreenshot` with
+//!   `optimizeForSpeed` (PNG as base64 in JSON). `CapturePreview` (PNG into
+//!   a memory stream) took over a second per shot; it stays as the fallback
+//!   when the protocol call fails, and `PANEFUL_SNAP=preview` in the
+//!   environment forces it (to compare the two in the log).
 //! - macOS: `WKWebView takeSnapshotWithConfiguration:` (NSImage -> PNG)
 //!
 //! Both run on the main thread through `with_webview` and report back over
@@ -12,8 +16,29 @@ use tauri::{Runtime, Webview};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn png<R: Runtime>(wv: &Webview<R>) -> Result<Vec<u8>, String> {
-    let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();
+/// A screenshot and which way it was taken (for the timing log).
+pub struct Shot {
+    pub png: Vec<u8>,
+    pub via: &'static str,
+}
+
+type Tx = mpsc::Sender<Result<Shot, String>>;
+
+/// The PNG out of a `Page.captureScreenshot` result: `{"data":"<base64>"}`.
+#[cfg(any(windows, test))]
+fn cdp_png(json: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let data = v.get("data").and_then(|d| d.as_str()).ok_or("no data in screenshot result")?;
+    let png = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    if png.is_empty() {
+        return Err("empty screenshot".into());
+    }
+    Ok(png)
+}
+
+pub async fn png<R: Runtime>(wv: &Webview<R>) -> Result<Shot, String> {
+    let (tx, rx) = mpsc::channel::<Result<Shot, String>>();
     start(wv, tx)?;
     tauri::async_runtime::spawn_blocking(move || match rx.recv_timeout(TIMEOUT) {
         Ok(r) => r,
@@ -24,14 +49,17 @@ pub async fn png<R: Runtime>(wv: &Webview<R>) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
+fn start<R: Runtime>(wv: &Webview<R>, tx: Tx) -> Result<(), String> {
     use webview2_com::{
-        CapturePreviewCompletedHandler,
-        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG},
     };
-    use windows::Win32::{
-        System::Com::{IStream, STREAM_SEEK_SET},
-        UI::Shell::SHCreateMemStream,
+    use windows::{
+        core::w,
+        Win32::{
+            System::Com::{IStream, STREAM_SEEK_SET},
+            UI::Shell::SHCreateMemStream,
+        },
     };
 
     fn read_all(stream: &IStream) -> Result<Vec<u8>, String> {
@@ -54,16 +82,16 @@ fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>)
         }
     }
 
-    wv.with_webview(move |pw| {
+    /// The old way. Always answers on `tx`.
+    fn preview(core: &ICoreWebView2, tx: Tx) {
         let res = (|| -> Result<(), String> {
             unsafe {
-                let core = pw.controller().CoreWebView2().map_err(|e| e.to_string())?;
                 let stream = SHCreateMemStream(None).ok_or("no memory stream")?;
                 let s2 = stream.clone();
                 let tx2 = tx.clone();
                 let handler = CapturePreviewCompletedHandler::create(Box::new(move |r| {
                     let out = r.map_err(|e| e.to_string()).and_then(|_| read_all(&s2));
-                    let _ = tx2.send(out);
+                    let _ = tx2.send(out.map(|png| Shot { png, via: "preview" }));
                     Ok(())
                 }));
                 core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler)
@@ -73,12 +101,51 @@ fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>)
         if let Err(e) = res {
             let _ = tx.send(Err(e));
         }
+    }
+
+    /// The viewport through the DevTools protocol; `preview` if that fails.
+    /// Always answers on `tx`.
+    fn cdp(core: &ICoreWebView2, tx: Tx) {
+        let core2 = core.clone();
+        let tx2 = tx.clone();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |r, json: String| {
+            match r.map_err(|e| e.to_string()).and_then(|_| cdp_png(&json)) {
+                Ok(png) => {
+                    let _ = tx2.send(Ok(Shot { png, via: "cdp" }));
+                }
+                Err(e) => {
+                    log::warn!("capture: Page.captureScreenshot failed ({e}), using CapturePreview");
+                    preview(&core2, tx2.clone());
+                }
+            }
+            Ok(())
+        }));
+        let called = unsafe {
+            core.CallDevToolsProtocolMethod(
+                w!("Page.captureScreenshot"),
+                w!(r#"{"format":"png","optimizeForSpeed":true}"#),
+                &handler,
+            )
+        };
+        if let Err(e) = called {
+            log::warn!("capture: Page.captureScreenshot not started ({e}), using CapturePreview");
+            preview(core, tx);
+        }
+    }
+
+    let old = std::env::var("PANEFUL_SNAP").is_ok_and(|v| v == "preview");
+    wv.with_webview(move |pw| match unsafe { pw.controller().CoreWebView2() } {
+        Ok(core) if old => preview(&core, tx),
+        Ok(core) => cdp(&core, tx),
+        Err(e) => {
+            let _ = tx.send(Err(e.to_string()));
+        }
     })
     .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]
-fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
+fn start<R: Runtime>(wv: &Webview<R>, tx: Tx) -> Result<(), String> {
     use block2::RcBlock;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
     use objc2_foundation::{NSDictionary, NSError};
@@ -102,7 +169,7 @@ fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>)
                     .map(|e| e.localizedDescription().to_string())
                     .unwrap_or_else(|| "snapshot failed".into())),
             };
-            let _ = tx.send(out);
+            let _ = tx.send(out.map(|png| Shot { png, via: "snapshot" }));
         });
         view.takeSnapshotWithConfiguration_completionHandler(None, &block);
     })
@@ -110,6 +177,20 @@ fn start<R: Runtime>(wv: &Webview<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn start<R: Runtime>(_wv: &Webview<R>, _tx: mpsc::Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
+fn start<R: Runtime>(_wv: &Webview<R>, _tx: Tx) -> Result<(), String> {
     Err("screenshots are only supported on Windows and macOS".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cdp_result() {
+        assert_eq!(cdp_png(r#"{"data":"iVBORw=="}"#).unwrap(), [0x89, b'P', b'N', b'G']);
+        assert!(cdp_png(r#"{"data":""}"#).is_err());
+        assert!(cdp_png(r#"{"data":"***"}"#).is_err());
+        assert!(cdp_png(r#"{}"#).is_err());
+        assert!(cdp_png("").is_err());
+    }
 }

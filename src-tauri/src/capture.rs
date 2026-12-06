@@ -82,6 +82,8 @@ struct Timing {
     png_bytes: u64,
     /// Size of the last screenshot, px.
     shot_px: (u32, u32),
+    /// How the last screenshot was taken (snap.rs).
+    via: &'static str,
 }
 
 fn ms(t: Instant) -> f64 {
@@ -389,7 +391,7 @@ pub async fn capture_shot(
         }
     }
     let t0 = Instant::now();
-    let png = snap::png(&webview).await?;
+    let snap::Shot { png, via } = snap::png(&webview).await?;
     let snap_ms = ms(t0);
     let png_bytes = png.len() as u64;
     let t1 = Instant::now();
@@ -414,6 +416,7 @@ pub async fn capture_shot(
     s.t.decode_ms += decode_ms;
     s.t.png_bytes += png_bytes;
     s.t.shot_px = shot_px;
+    s.t.via = via;
     for img in imgs {
         s.parts.push(Part { shot: id, anon, link, img });
     }
@@ -519,7 +522,7 @@ pub async fn capture_finish(
     let preview = Preview { w: anon.w, h: anon.h, plain_h: plain.h, css_w: css_w * zoom, people, cut };
     log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
     log::info!(
-        "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px, \
+        "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px via {}, \
          snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
         scan_ms.unwrap_or(-1.0),
         shoot_ms.unwrap_or(-1.0),
@@ -528,6 +531,7 @@ pub async fn capture_finish(
         t.dropped,
         t.shot_px.0,
         t.shot_px.1,
+        t.via,
         t.snap_ms,
         t.snap_ms / t.shots.max(1) as f64,
         t.snap_max_ms,
