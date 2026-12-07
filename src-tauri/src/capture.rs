@@ -554,7 +554,6 @@ pub async fn capture_finish(
         t.decode_ms,
         finish_ms,
     );
-    *preview_t().lock().unwrap() = Some(Instant::now());
     *done().lock().unwrap() = Some(Done { anon, plain });
 
     *state.help.lock().unwrap() = false;
@@ -590,40 +589,18 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     }
 }
 
-/// When the preview event went out, for the preview's timing line.
-fn preview_t() -> &'static Mutex<Option<Instant>> {
-    static T: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
-    T.get_or_init(Default::default)
-}
-
 /// Rows of the finished image as PNG, for the preview.
 #[tauri::command]
 pub async fn capture_slice(anon: bool, y: u32, h: u32) -> Result<tauri::ipc::Response, String> {
-    let t0 = Instant::now();
     let part = {
         let d = done().lock().unwrap();
         let d = d.as_ref().ok_or("no capture")?;
         rows(if anon { &d.anon } else { &d.plain }, y, h.min(8000))
     };
-    let (w, rh) = (part.w, part.h);
     let png = tauri::async_runtime::spawn_blocking(move || encode_png(&part))
         .await
         .map_err(|e| e.to_string())??;
-    log::info!("capture slice: y {y}, {w}x{rh} px -> {} KB png in {:.0} ms", png.len() / 1024, ms(t0));
     Ok(tauri::ipc::Response::new(png))
-}
-
-/// The preview finished drawing (ui/capture.js), ms per stage summed over
-/// its slices: waiting on `capture_slice` (encode + IPC), decoding the PNG
-/// in the page, drawing it. Log only.
-#[tauri::command]
-pub async fn capture_preview_log(slices: u32, ipc_ms: f64, decode_ms: f64, draw_ms: f64, total_ms: f64) -> Result<(), String> {
-    let since = preview_t().lock().unwrap().map(ms).unwrap_or(-1.0);
-    log::info!(
-        "capture preview: {slices} slices, slice calls {ipc_ms:.0} ms, page decode {decode_ms:.0} ms, draw {draw_ms:.0} ms, \
-         render total {total_ms:.0} ms (since finish {since:.0} ms)"
-    );
-    Ok(())
 }
 
 /// `action`: save, copy or both. `name`: file name stem. Returns the saved

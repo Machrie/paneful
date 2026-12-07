@@ -3,9 +3,10 @@
 //!
 //! - Windows: DevTools protocol `Page.captureScreenshot` with
 //!   `optimizeForSpeed` (PNG as base64 in JSON). `CapturePreview` (PNG into
-//!   a memory stream) took over a second per shot; it stays as the fallback
-//!   when the protocol call fails, and `PANEFUL_SNAP=preview` in the
-//!   environment forces it (to compare the two in the log).
+//!   a memory stream) is the fallback when the protocol call fails, and
+//!   `PANEFUL_SNAP=preview` in the environment forces it (to compare the
+//!   two in the log). Either one waits for the page's next frame, so
+//!   capture.js keeps the page drawing while a shot is taken.
 //! - macOS: `WKWebView takeSnapshotWithConfiguration:` (NSImage -> PNG)
 //!
 //! Both run on the main thread through `with_webview` and report back over
