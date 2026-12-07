@@ -24,6 +24,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{Mutex, OnceLock},
+    time::Instant,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -64,6 +65,34 @@ struct Session {
     label: String,
     next: u32,
     parts: Vec<Part>,
+    t: Timing,
+}
+
+/// Where the time of one capture goes, for the log (ms).
+#[derive(Default)]
+struct Timing {
+    begun: Option<Instant>,
+    shots: u32,
+    dropped: u32,
+    /// The OS screenshot (snap.rs), PNG encode inside it included.
+    snap_ms: f64,
+    /// Decoding that PNG and cutting the crops out.
+    decode_ms: f64,
+    snap_max_ms: f64,
+    /// Parts of `snap_ms` (snap.rs): reaching the main thread, the OS
+    /// taking the picture, reading its bytes. The rest is the way back.
+    wait_ms: f64,
+    take_ms: f64,
+    read_ms: f64,
+    png_bytes: u64,
+    /// Size of the last screenshot, px.
+    shot_px: (u32, u32),
+    /// How the last screenshot was taken (snap.rs).
+    via: &'static str,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
 
 struct Done {
@@ -327,7 +356,12 @@ fn panel_only(wv: &Webview) -> Result<(), String> {
 #[tauri::command]
 pub async fn capture_begin(webview: Webview) -> Result<(), String> {
     panel_only(&webview)?;
-    *session().lock().unwrap() = Some(Session { label: webview.label().to_string(), next: 1, parts: vec![] });
+    *session().lock().unwrap() = Some(Session {
+        label: webview.label().to_string(),
+        next: 1,
+        parts: vec![],
+        t: Timing { begun: Some(Instant::now()), ..Default::default() },
+    });
     Ok(())
 }
 
@@ -361,13 +395,19 @@ pub async fn capture_shot(
             return Err("no capture in progress".into());
         }
     }
-    let png = snap::png(&webview).await?;
-    let imgs = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<Img>, String> {
+    let t0 = Instant::now();
+    let snap::Shot { png, via, wait_ms, take_ms, read_ms } = snap::png(&webview).await?;
+    let snap_ms = ms(t0);
+    let png_bytes = png.len() as u64;
+    let t1 = Instant::now();
+    let (imgs, shot_px) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<Img>, (u32, u32)), String> {
         let shot = decode_rgba(&png)?;
-        Ok(crops.into_iter().filter_map(|c| crop(&shot, view_w, c)).collect())
+        let px = (shot.w, shot.h);
+        Ok((crops.into_iter().filter_map(|c| crop(&shot, view_w, c)).collect(), px))
     })
     .await
     .map_err(|e| e.to_string())??;
+    let decode_ms = ms(t1);
     if imgs.is_empty() {
         return Err("nothing to crop".into());
     }
@@ -375,6 +415,16 @@ pub async fn capture_shot(
     let s = guard.as_mut().filter(|s| s.label == webview.label()).ok_or("no capture in progress")?;
     let id = s.next;
     s.next += 1;
+    s.t.shots += 1;
+    s.t.snap_ms += snap_ms;
+    s.t.snap_max_ms = s.t.snap_max_ms.max(snap_ms);
+    s.t.decode_ms += decode_ms;
+    s.t.png_bytes += png_bytes;
+    s.t.shot_px = shot_px;
+    s.t.via = via;
+    s.t.wait_ms += wait_ms;
+    s.t.take_ms += take_ms;
+    s.t.read_ms += read_ms;
     for img in imgs {
         s.parts.push(Part { shot: id, anon, link, img });
     }
@@ -388,6 +438,7 @@ pub async fn capture_drop(webview: Webview, id: u32) -> Result<(), String> {
     panel_only(&webview)?;
     if let Some(s) = session().lock().unwrap().as_mut().filter(|s| s.label == webview.label()) {
         s.parts.retain(|p| p.shot != id);
+        s.t.dropped += 1;
     }
     Ok(())
 }
@@ -408,6 +459,7 @@ struct Preview {
 
 /// Stack the crops and open the preview. Called with `cancel` to just end.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn capture_finish(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -416,9 +468,14 @@ pub async fn capture_finish(
     people: u32,
     cut: bool,
     cancel: bool,
+    // Panel side (capture.js), ms: the range scan and the shooting loop.
+    scan_ms: Option<f64>,
+    shoot_ms: Option<f64>,
+    // Frames the panel drew while screenshots were being taken.
+    pulse_frames: Option<u32>,
 ) -> Result<(), String> {
     panel_only(&webview)?;
-    let s = {
+    let mut s = {
         let mut g = session().lock().unwrap();
         match g.take() {
             Some(s) if s.label == webview.label() => s,
@@ -431,6 +488,8 @@ pub async fn capture_finish(
     if cancel {
         return Ok(());
     }
+    let t = std::mem::take(&mut s.t);
+    let t_finish = Instant::now();
     let (anon, plain, scale) = tauri::async_runtime::spawn_blocking(move || {
         let anon = stack(s.parts.iter().filter(|p| p.anon).map(|p| &p.img));
         let plain = stack(s.parts.iter().filter(|p| !p.anon && !p.link).map(|p| &p.img));
@@ -461,6 +520,7 @@ pub async fn capture_finish(
     })
     .await
     .map_err(|e| e.to_string())?;
+    let finish_ms = ms(t_finish);
     let (Some(anon), Some(plain), scale) = (anon, plain, scale) else {
         return Err("nothing captured".into());
     };
@@ -471,6 +531,29 @@ pub async fn capture_finish(
     let css_w = if scale.is_finite() && scale > 0.0 { anon.w as f64 / scale } else { css_w };
     let preview = Preview { w: anon.w, h: anon.h, plain_h: plain.h, css_w: css_w * zoom, people, cut };
     log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
+    log::info!(
+        "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px via {}, \
+         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png; main thread wait {:.0}, take {:.0}, read {:.0}, back {:.0}; {} page frames meanwhile), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
+        scan_ms.unwrap_or(-1.0),
+        shoot_ms.unwrap_or(-1.0),
+        t.begun.map(ms).unwrap_or(-1.0),
+        t.shots,
+        t.dropped,
+        t.shot_px.0,
+        t.shot_px.1,
+        t.via,
+        t.snap_ms,
+        t.snap_ms / t.shots.max(1) as f64,
+        t.snap_max_ms,
+        t.png_bytes / 1024,
+        t.wait_ms,
+        t.take_ms,
+        t.read_ms,
+        (t.snap_ms - t.wait_ms - t.take_ms - t.read_ms).max(0.0),
+        pulse_frames.unwrap_or(0),
+        t.decode_ms,
+        finish_ms,
+    );
     *done().lock().unwrap() = Some(Done { anon, plain });
 
     *state.help.lock().unwrap() = false;

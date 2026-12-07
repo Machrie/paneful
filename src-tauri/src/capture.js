@@ -274,6 +274,7 @@
   let hover = null;
   let mark = null;
   let maskLayer = null;
+  let pulse = null;
   const css = (el, s) => (el.style.cssText = s);
   const mctx = document.createElement("canvas").getContext("2d");
 
@@ -303,7 +304,17 @@
         "background:rgba(29,155,240,.95);border-radius:999px;padding:8px 16px;" +
         "box-shadow:0 2px 12px rgba(0,0,0,.4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
     );
-    root.append(maskLayer, hover, mark, banner);
+    // One px in the corner, next to invisible, that moves every frame
+    // while a screenshot is taken (`shot`). WebView2 waits for the page's
+    // next frame before it takes one, and a page standing still has none:
+    // over a second per shot on Windows without this, under 0.1 s with it.
+    pulse = document.createElement("div");
+    css(
+      pulse,
+      "position:fixed;right:0;bottom:0;width:1px;height:1px;display:none;pointer-events:none;" +
+        "background:rgba(128,128,128,.01);will-change:transform;",
+    );
+    root.append(maskLayer, hover, mark, banner, pulse);
     document.documentElement.appendChild(host);
   }
 
@@ -635,14 +646,30 @@
     return parts.join(",");
   }
 
+  // Frames drawn while screenshots were being taken (for the log).
+  let pulseFrames = 0;
   async function shot(crops, anon, link) {
-    const res = await call("capture_shot", {
-      viewW: window.innerWidth,
-      anon,
-      crops: crops.map(({ x, y, w, h }) => ({ x, y, w, h })),
-      link: !!link,
-    });
-    return res;
+    let on = true;
+    let n = 0;
+    const tick = () => {
+      if (!on) return;
+      pulse.style.transform = `translateY(${-(++n % 2)}px)`;
+      pulseFrames++;
+      requestAnimationFrame(tick);
+    };
+    pulse.style.display = "block";
+    requestAnimationFrame(tick);
+    try {
+      return await call("capture_shot", {
+        viewW: window.innerWidth,
+        anon,
+        crops: crops.map(({ x, y, w, h }) => ({ x, y, w, h })),
+        link: !!link,
+      });
+    } finally {
+      on = false;
+      pulse.style.display = "none";
+    }
   }
 
   // The first post's link, as a line of text in X's font and its gray, on
@@ -714,18 +741,22 @@
     const back = window.scrollY;
     const [top, bottom] = a.y <= b.y ? [a, b] : [b, a];
     const P = newPeople();
+    pulseFrames = 0;
     let begun = false;
     let finished = false;
     window.dispatchEvent(new CustomEvent("paneful-shooting", { detail: true }));
     host.style.pointerEvents = "auto"; // no hover highlight on posts while shooting
     try {
       say("캡쳐: 범위 확인 중…");
+      const t0 = performance.now();
       const { keys, cut } = await scan(top, bottom, P);
+      const scanMs = performance.now() - t0;
       if (abort) return;
       if (!keys.length) throw new Error("게시물을 읽지 못했다");
 
       await call("capture_begin");
       begun = true;
+      const t1 = performance.now();
       const firstArt = await findArticle(top);
       if (!firstArt) throw new Error("첫 게시물을 다시 찾지 못했다");
       const link = linkOf(firstArt);
@@ -768,6 +799,9 @@
         people: P.ids.size,
         cut: cut || cur.i < keys.length,
         cancel: false,
+        scanMs,
+        shootMs: performance.now() - t1,
+        pulseFrames,
       });
       finished = true;
       stop();
