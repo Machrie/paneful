@@ -274,6 +274,7 @@
   let hover = null;
   let mark = null;
   let maskLayer = null;
+  let pulse = null;
   const css = (el, s) => (el.style.cssText = s);
   const mctx = document.createElement("canvas").getContext("2d");
 
@@ -303,7 +304,17 @@
         "background:rgba(29,155,240,.95);border-radius:999px;padding:8px 16px;" +
         "box-shadow:0 2px 12px rgba(0,0,0,.4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
     );
-    root.append(maskLayer, hover, mark, banner);
+    // Experiment (Windows screenshots take over a second each, all of it
+    // inside WebView2): one px in the corner, next to invisible, that
+    // moves every frame while a screenshot is taken, so the page keeps
+    // producing frames. See `shot`.
+    pulse = document.createElement("div");
+    css(
+      pulse,
+      "position:fixed;right:0;bottom:0;width:1px;height:1px;display:none;pointer-events:none;" +
+        "background:rgba(128,128,128,.01);will-change:transform;",
+    );
+    root.append(maskLayer, hover, mark, banner, pulse);
     document.documentElement.appendChild(host);
   }
 
@@ -635,14 +646,30 @@
     return parts.join(",");
   }
 
+  // Frames drawn while screenshots were being taken (for the log).
+  let pulseFrames = 0;
   async function shot(crops, anon, link) {
-    const res = await call("capture_shot", {
-      viewW: window.innerWidth,
-      anon,
-      crops: crops.map(({ x, y, w, h }) => ({ x, y, w, h })),
-      link: !!link,
-    });
-    return res;
+    let on = true;
+    let n = 0;
+    const tick = () => {
+      if (!on) return;
+      pulse.style.transform = `translateY(${-(++n % 2)}px)`;
+      pulseFrames++;
+      requestAnimationFrame(tick);
+    };
+    pulse.style.display = "block";
+    requestAnimationFrame(tick);
+    try {
+      return await call("capture_shot", {
+        viewW: window.innerWidth,
+        anon,
+        crops: crops.map(({ x, y, w, h }) => ({ x, y, w, h })),
+        link: !!link,
+      });
+    } finally {
+      on = false;
+      pulse.style.display = "none";
+    }
   }
 
   // The first post's link, as a line of text in X's font and its gray, on
@@ -714,6 +741,7 @@
     const back = window.scrollY;
     const [top, bottom] = a.y <= b.y ? [a, b] : [b, a];
     const P = newPeople();
+    pulseFrames = 0;
     let begun = false;
     let finished = false;
     window.dispatchEvent(new CustomEvent("paneful-shooting", { detail: true }));
@@ -773,6 +801,7 @@
         cancel: false,
         scanMs,
         shootMs: performance.now() - t1,
+        pulseFrames,
       });
       finished = true;
       stop();

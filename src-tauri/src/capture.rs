@@ -471,6 +471,8 @@ pub async fn capture_finish(
     // Panel side (capture.js), ms: the range scan and the shooting loop.
     scan_ms: Option<f64>,
     shoot_ms: Option<f64>,
+    // Frames the panel drew while screenshots were being taken.
+    pulse_frames: Option<u32>,
 ) -> Result<(), String> {
     panel_only(&webview)?;
     let mut s = {
@@ -531,7 +533,7 @@ pub async fn capture_finish(
     log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
     log::info!(
         "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px via {}, \
-         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png; main thread wait {:.0}, take {:.0}, read {:.0}, back {:.0}), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
+         snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png; main thread wait {:.0}, take {:.0}, read {:.0}, back {:.0}; {} page frames meanwhile), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
         scan_ms.unwrap_or(-1.0),
         shoot_ms.unwrap_or(-1.0),
         t.begun.map(ms).unwrap_or(-1.0),
@@ -548,6 +550,7 @@ pub async fn capture_finish(
         t.take_ms,
         t.read_ms,
         (t.snap_ms - t.wait_ms - t.take_ms - t.read_ms).max(0.0),
+        pulse_frames.unwrap_or(0),
         t.decode_ms,
         finish_ms,
     );
