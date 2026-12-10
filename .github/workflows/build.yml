@@ -1,18 +1,13 @@
 name: build
 
 on:
-  # No build on pushes to main: PRs are built, and a v* tag builds the release.
+  # No build on pushes to main or on PRs: a build runs when asked for
+  # (below), and a v* tag builds the release.
   push:
     tags: ['v*']
-  pull_request:
-    # Docs-only changes don't need an installer build.
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '**.png'
-      - 'LICENSE'
-  # Actions tab > build > Run workflow. Fill "release" (e.g. v0.0.1) to build
-  # and publish that release from the chosen branch without pushing a tag.
+  # Actions tab > build > Run workflow. Pick a PR's branch to get test
+  # installers for it. Fill "release" (e.g. v0.0.1) to build and publish
+  # that release from the chosen branch without pushing a tag.
   workflow_dispatch:
     inputs:
       release:
