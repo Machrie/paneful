@@ -296,9 +296,7 @@
   const postAt = (t) => (t instanceof Element && !(ui && t === ui.host) ? t.closest(S("post")) : null);
   const postUrl = (art) => {
     if (!art || !art.isConnected) return null;
-    const t = [...art.querySelectorAll(S("statusLink"))].map((l) => l.querySelector("time")).find(Boolean);
-    const a = t && t.closest("a");
-    return a && a.href ? a.href : null;
+    return R.permalink(art);
   };
   // The hint stays up (no timer) until the pick ends.
   const hint = () => {

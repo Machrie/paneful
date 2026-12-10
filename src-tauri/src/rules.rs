@@ -8,8 +8,9 @@
 //! - Only data comes in. The file is parsed into fixed maps of short ASCII
 //!   strings under known names; anything else in it is dropped, and a value
 //!   that fails the checks rejects the whole file. The panel scripts only
-//!   ever pass these strings to querySelector / closest / matches and
-//!   String.includes, never to eval, Function, innerHTML or a RegExp.
+//!   ever pass these strings to querySelector / closest / matches,
+//!   String.includes and getAttribute, never to eval, Function, innerHTML
+//!   or a RegExp.
 //! - The app carries its own copy (built in from the same file). A failed
 //!   download, a bad file or a format this build doesn't know leaves the
 //!   built-in or the last good download in use. The last good download is
@@ -43,6 +44,9 @@ const MAX_VALUE: usize = 400;
 /// so a newer file with extra names still works here.
 pub const SELECTORS: &[&str] = &[
     "post",
+    // Rebuilt X (2026): the element around a post that carries its address
+    // in the `hrefAttr` attribute. rules.js, permalink().
+    "postWrap",
     "column",
     // X has drawn a page (not its loading logo): panel.js, stuck check.
     "booted",
@@ -60,8 +64,9 @@ pub const SELECTORS: &[&str] = &[
     "dmLink",
     "badge",
 ];
-/// Plain substrings matched against image URLs (String.includes).
-pub const TEXTS: &[&str] = &["avatarPath", "emojiPath"];
+/// avatarPath, emojiPath: plain substrings matched against image URLs
+/// (String.includes). hrefAttr: an attribute name, read with getAttribute.
+pub const TEXTS: &[&str] = &["avatarPath", "emojiPath", "hrefAttr"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

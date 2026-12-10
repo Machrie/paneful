@@ -170,9 +170,8 @@
       if (m) return m;
     }
     const art = box.closest(S("post"));
-    const t = art && [...art.querySelectorAll(S("statusLink"))].map((a) => a.querySelector("time")).find(Boolean);
-    const a = t && t.closest("a");
-    return a ? STATUS_RE.exec(new URL(a.href).pathname) : STATUS_RE.exec(location.pathname);
+    const href = art && R.permalink(art);
+    return STATUS_RE.exec(href ? new URL(href).pathname : location.pathname);
   }
 
   // ------------------------------------------------ button (own shadow root,

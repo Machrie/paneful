@@ -1,26 +1,28 @@
 {
   "format": 1,
-  "revision": 2,
+  "revision": 3,
   "selectors": {
-    "post": "article[data-testid=\"tweet\"]",
-    "column": "[data-testid=\"primaryColumn\"]",
-    "booted": "main[role=\"main\"], [data-testid=\"primaryColumn\"], [aria-modal=\"true\"]",
-    "modal": "[aria-modal=\"true\"]",
+    "post": "article[data-testid=\"tweet\"], article:not([data-testid]):not(article article)",
+    "postWrap": "[data-href*=\"/status/\"]",
+    "column": "[data-testid=\"primaryColumn\"], main:not([role=\"main\"])",
+    "booted": "main, [data-testid=\"primaryColumn\"], [aria-modal=\"true\"]",
+    "modal": "[aria-modal=\"true\"], [data-slot=\"xds-modal-surface\"]",
     "statusLink": "a[href*=\"/status/\"]",
-    "userName": "[data-testid=\"User-Name\"]",
-    "avatar": "[data-testid=\"Tweet-User-Avatar\"]",
-    "postText": "[data-testid=\"tweetText\"]",
-    "socialContext": "[data-testid=\"socialContext\"]",
-    "quoteBox": "div[role=\"link\"]",
+    "userName": "[data-testid=\"User-Name\"], [data-anchor-to-hovered-child] div:has(div[dir=\"auto\"]):not(:has(div div[dir=\"auto\"]))",
+    "avatar": "[data-testid=\"Tweet-User-Avatar\"], .x-avatar",
+    "postText": "[data-testid=\"tweetText\"], article div[dir=\"auto\"].whitespace-pre-wrap",
+    "socialContext": "[data-testid=\"socialContext\"], article div:has(+ article), article div:has(span.justify-end + div.text-secondary):not(:has(div span.justify-end))",
+    "quoteBox": "[data-slot=\"embedded-tweet-frame\"], div[role=\"link\"]",
     "actionBar": "[role=\"group\"]",
-    "photo": "[data-testid=\"tweetPhoto\"]",
-    "video": "[data-testid=\"videoPlayer\"], [data-testid=\"videoComponent\"]",
-    "notifLink": "a[data-testid=\"AppTabBar_Notifications_Link\"], a[href=\"/notifications\"][role=\"link\"]",
-    "dmLink": "a[data-testid=\"AppTabBar_DirectMessage_Link\"], a[href=\"/messages\"][role=\"link\"], a[href^=\"/i/chat\"][role=\"link\"]",
+    "photo": "[data-testid=\"tweetPhoto\"], a[data-engagement-action=\"media\"]",
+    "video": "[data-testid=\"videoPlayer\"], [data-testid=\"videoComponent\"], div:has(video[poster]):not(:has(div video))",
+    "notifLink": "a[data-testid=\"AppTabBar_Notifications_Link\"], a[href=\"/notifications\"]",
+    "dmLink": "a[data-testid=\"AppTabBar_DirectMessage_Link\"], a[href=\"/messages\"], a[href^=\"/i/chat\"]",
     "badge": "div, span"
   },
   "text": {
     "avatarPath": "/profile_images/",
-    "emojiPath": "/emoji/"
+    "emojiPath": "/emoji/",
+    "hrefAttr": "data-href"
   }
 }
