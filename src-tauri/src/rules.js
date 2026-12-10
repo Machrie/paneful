@@ -2,9 +2,11 @@
 // panel.js, media.js and capture.js. Holds the X screen rules (rules.rs, rules/x.v1.json): the
 // CSS selectors and URL fragments those scripts use to find posts, names,
 // avatars, photos and videos. The rules are data only: they are passed to
-// querySelector / closest / matches and String.includes, nothing else.
+// querySelector / closest / matches, String.includes and getAttribute,
+// nothing else.
 //
-// window[Symbol.for("paneful.rules")] = { sel(name), text(name), revision }
+// window[Symbol.for("paneful.rules")] = { sel(name), text(name), revision,
+//   permalink(post) }
 // - /*BUILTIN*/ is the copy built into the app, /*RULES*/ the rules in
 //   effect when the panel was created (maybe a newer download).
 // - On every page load and on the `paneful-rules` event, the current
@@ -43,9 +45,47 @@
   take(BUILTIN);
   take(/*RULES*/null);
 
+  // Address of a post element ("https://x.com/handle/status/id"), or null.
+  // - X before the 2026 rebuild: the link around the post's <time>.
+  // - Rebuilt X has no <time>: the first link that is a post address and
+  //   nothing more (photo and analytics links go on after the id). That is
+  //   the link on the post's age ("16분"); a quoted post's own comes later.
+  //   Ads have none: the address is on the element around the post.
+  const PERMA = /^\/[A-Za-z0-9_]{1,15}\/status\/\d+\/?$/;
+  const permalink = (post) => {
+    if (!(post instanceof Element)) return null;
+    let links;
+    try {
+      links = [...post.querySelectorAll(cur.selectors.statusLink)];
+    } catch (_) {
+      return null;
+    }
+    const timed = links.find((a) => a.querySelector("time"));
+    if (timed && timed.href) return timed.href;
+    const own = (href) => {
+      try {
+        const u = new URL(href || "", location.href);
+        return u.origin === location.origin && PERMA.test(u.pathname) ? u.href : null;
+      } catch (_) {
+        return null;
+      }
+    };
+    for (const a of links) {
+      const u = own(a.getAttribute("href"));
+      if (u) return u;
+    }
+    // No such link (an ad): the address on the element around the post.
+    let wrap = null;
+    try {
+      wrap = post.closest(cur.selectors.postWrap);
+    } catch (_) {}
+    return wrap ? own(wrap.getAttribute(cur.text.hrefAttr)) : null;
+  };
+
   const api = Object.freeze({
     sel: (k) => cur.selectors[k],
     text: (k) => cur.text[k],
+    permalink,
     get revision() {
       return cur.revision;
     },

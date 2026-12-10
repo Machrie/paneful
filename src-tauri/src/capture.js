@@ -72,15 +72,16 @@
     return { handle, name, nameEl, handleEl: hs };
   }
 
-  // "x.com/handle/status/id" of a post, from its own time link.
+  // [, handle, id] of a post's own address (rules.js), or null.
+  function statusOf(article) {
+    const href = R.permalink(article);
+    return href ? STATUS_RE.exec(new URL(href).pathname) : null;
+  }
+
+  // "x.com/handle/status/id" of a post.
   function linkOf(article) {
-    const key = keyOf(article);
-    for (const t of article.querySelectorAll("time")) {
-      const a = t.closest("a");
-      const m = a && STATUS_RE.exec(new URL(a.href, location.href).pathname);
-      if (m && m[2] === key) return `x.com/${m[1]}/status/${m[2]}`;
-    }
-    return "";
+    const m = statusOf(article);
+    return m ? `x.com/${m[1]}/status/${m[2]}` : "";
   }
 
   function quoteBoxOf(article) {
@@ -93,11 +94,8 @@
   }
 
   function keyOf(article) {
-    for (const t of article.querySelectorAll("time")) {
-      const a = t.closest("a");
-      const m = a && STATUS_RE.exec(new URL(a.href, location.href).pathname);
-      if (m) return m[2];
-    }
+    const m = statusOf(article);
+    if (m) return m[2];
     const un = article.querySelector(S("userName"));
     const tt = article.querySelector(S("postText"));
     return "k:" + (un ? textOf(un) : "") + ":" + (tt ? textOf(tt).slice(0, 80) : "");
@@ -760,9 +758,11 @@
       const firstArt = await findArticle(top);
       if (!firstArt) throw new Error("첫 게시물을 다시 찾지 못했다");
       const link = linkOf(firstArt);
-      const time = firstArt.querySelector("time");
+      // X's gray: the post's time, or (rebuilt X, no <time>) its @handle.
+      const p0 = partsOf(firstArt);
+      const gray = firstArt.querySelector("time") || (p0.author && p0.author.handleEl);
       const look = {
-        color: getComputedStyle(time || firstArt).color,
+        color: getComputedStyle(gray || firstArt).color,
         font: getComputedStyle(firstArt).fontFamily,
       };
       let cur = { i: 0, off: 0 };
