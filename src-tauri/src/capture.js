@@ -380,7 +380,12 @@
   }
 
   // ------------------------------------------------ X's own fixed / sticky bars
-  const hidden = new Map(); // element -> previous inline visibility
+  // Hidden with opacity as well as visibility: a child can turn its own
+  // visibility back on (rebuilt X's selected-tab underline stayed in the
+  // picture), but not its parent's opacity. No transition, so it is gone by
+  // the next frame.
+  const HIDE = { visibility: "hidden", opacity: "0", transition: "none" };
+  const hidden = new Map(); // element -> previous inline values of HIDE's properties
   function hideBars(col) {
     const xs = [col.left + 4, col.left + col.width / 2, col.right - 4];
     for (let y = 1; y < window.innerHeight; y += 16) {
@@ -392,8 +397,11 @@
             const pos = getComputedStyle(e).position;
             if (pos !== "fixed" && pos !== "sticky") continue;
             if (e.querySelector(S("post"))) break;
-            hidden.set(e, e.style.visibility);
-            e.style.visibility = "hidden";
+            hidden.set(
+              e,
+              Object.keys(HIDE).map((k) => [k, e.style.getPropertyValue(k), e.style.getPropertyPriority(k)]),
+            );
+            for (const k in HIDE) e.style.setProperty(k, HIDE[k], "important");
             break;
           }
         }
@@ -401,7 +409,12 @@
     }
   }
   function showBars() {
-    for (const [e, v] of hidden) e.style.visibility = v;
+    for (const [e, was] of hidden) {
+      for (const [k, v, pri] of was) {
+        if (v) e.style.setProperty(k, v, pri);
+        else e.style.removeProperty(k);
+      }
+    }
     hidden.clear();
   }
 
