@@ -81,8 +81,9 @@
     }
   }
 
+  // X's API: x.com/i/api/…, and on the rebuilt X (2026) api.x.com/….
   function isApi(url) {
-    return typeof url === "string" && /^https:\/\/(?:x|twitter)\.com\/i\/api\//.test(url);
+    return typeof url === "string" && /^https:\/\/(?:(?:x|twitter)\.com\/i\/api\/|api\.(?:x|twitter)\.com\/)/.test(url);
   }
 
   function absorb(text) {
