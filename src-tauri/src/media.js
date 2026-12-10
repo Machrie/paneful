@@ -45,6 +45,10 @@
     if (!best) return;
     const id = typeof media.id_str === "string" ? media.id_str : null;
     if (id) videos.set(id, best.url);
+    // The same id is in the mp4 address (rebuilt X's media_entities2 entry
+    // may come without id_str).
+    const own = /\/(?:amplify_video|ext_tw_video)\/(\d+)\//.exec(best.url);
+    if (own) videos.set(own[1], best.url);
     const gif = /\/tweet_video\/([A-Za-z0-9_-]+)\.mp4/.exec(best.url);
     if (gif) videos.set(gif[1], best.url);
     const thumb = typeof media.media_url_https === "string" && THUMB_RE.exec(media.media_url_https);
@@ -58,11 +62,12 @@
     }
   }
 
-  // The post an object belongs to: a GraphQL tweet result ({rest_id, legacy})
+  // The post an object belongs to: a GraphQL tweet result ({rest_id, legacy},
+  // or on the rebuilt X {rest_id, media_entities2})
   // or a legacy tweet ({id_str, extended_entities}). Media entities carry
   // their own id_str but no extended_entities, so they keep the outer id.
   function postIdOf(o, outer) {
-    if (typeof o.rest_id === "string" && o.legacy) return o.rest_id;
+    if (typeof o.rest_id === "string" && (o.legacy || o.media_entities2)) return o.rest_id;
     if (typeof o.id_str === "string" && o.extended_entities) return o.id_str;
     return outer;
   }
