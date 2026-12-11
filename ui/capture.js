@@ -21,7 +21,7 @@
     if (v !== null) anonEl.checked = v === "1";
   } catch (_) {}
 
-  let meta = null; // { w, h, plain_h, css_w, people, cut }
+  let meta = null; // { w, h, plain_h, css_w, people, cut, sorted }
   let seq = 0;
   let busy = false;
 
@@ -58,7 +58,10 @@
     }
     viewEl.replaceChildren(...out);
     const who = anon ? ` · ${meta.people}명 익명 처리` : " · 원본";
-    infoEl.textContent = who.slice(3) + (meta.cut ? " · 끝 게시물까지 못 감 (최대 150개, 크기 한도 또는 페이지 끝)" : "");
+    infoEl.textContent =
+      who.slice(3) +
+      (meta.sorted ? " · 오래된 글부터 (재게시·고정 글은 제자리)" : "") +
+      (meta.cut ? " · 끝 게시물까지 못 감 (최대 150개, 크기 한도 또는 페이지 끝)" : "");
   }
 
   const pad2 = (n) => String(n).padStart(2, "0");

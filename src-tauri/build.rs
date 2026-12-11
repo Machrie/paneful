@@ -35,6 +35,7 @@ fn main() {
             "capture_begin",
             "capture_shot",
             "capture_drop",
+            "capture_order",
             "capture_finish",
             "capture_close",
             "capture_slice",

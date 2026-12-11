@@ -11,11 +11,16 @@
 //!    rectangles out right away and keeps only those. If the page moved
 //!    while the shot was taken, capture.js calls `capture_drop` and retries,
 //!    so a frame where the masks might not line up is never used.
-//! 3. `capture_finish` stacks the crops top to bottom (one image with masks,
+//! 3. `capture_order` decides the order the posts are stacked in: oldest
+//!    first, since a timeline shows the newest on top but is read top to
+//!    bottom. Reposts and pinned posts stay where they were (`arrange`).
+//!    capture.js skips it on a post's own page (a conversation, not a
+//!    timeline). Only the stacking order changes, never what is shot.
+//! 4. `capture_finish` stacks the crops top to bottom (one image with masks,
 //!    one without), trims both to their content with an even margin, adds
-//!    the first post's link line under the one without masks, hides the
+//!    the top post's link line under the one without masks, hides the
 //!    panels and opens the preview in the host UI.
-//! 4. The preview (ui/capture.js) shows `capture_slice`s of either image;
+//! 5. The preview (ui/capture.js) shows `capture_slice`s of either image;
 //!    `capture_export` saves it to the save folder (media::save_dir) and/or
 //!    copies it to the clipboard.
 
@@ -36,6 +41,8 @@ pub const SCRIPT: &str = include_str!("capture.js");
 /// Per version (masked / plain). 40M px is e.g. 1200 x 33000.
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_CROPS_PER_SHOT: usize = 64;
+/// capture.js stops at 150 posts.
+const MAX_POSTS: usize = 1000;
 
 /// One rectangle of a screenshot, in CSS px of the panel's viewport.
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -56,8 +63,11 @@ pub struct Img {
 struct Part {
     shot: u32,
     anon: bool,
-    /// The first post's link line, for under the plain version only.
+    /// The top post's link line, for under the plain version only.
     link: bool,
+    /// Which post of the range this is (part of), counted from the top of
+    /// the screen: what `Session::order` refers to.
+    post: Option<u32>,
     img: Img,
 }
 
@@ -65,6 +75,8 @@ struct Session {
     label: String,
     next: u32,
     parts: Vec<Part>,
+    /// Posts in the order to stack them (`capture_order`). None: as shot.
+    order: Option<Vec<u32>>,
     t: Timing,
 }
 
@@ -189,6 +201,68 @@ pub fn stack<'a>(parts: impl Iterator<Item = &'a Img>) -> Option<Img> {
         o.h += p.h;
     }
     out
+}
+
+/// One post of the range, as capture.js read it off the page.
+#[derive(Deserialize, Debug, Clone)]
+pub struct PostMeta {
+    /// The number in the post's address. They are handed out in order of
+    /// time, so the bigger one is the newer post. None: no address (an ad).
+    pub id: Option<String>,
+    /// A repost or a pinned post: its number says nothing about when it
+    /// got to this place in the timeline, so it stays where it is.
+    pub fixed: bool,
+}
+
+fn post_number(id: Option<&str>) -> Option<u64> {
+    let id = id?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.parse().ok()).flatten()
+}
+
+/// The order to stack the posts in, given in screen order: indices into
+/// `posts`, oldest first.
+///
+/// - Posts that follow each other on screen with rising numbers are one
+///   group and stay together in that order: a timeline is newest first, so
+///   two posts in a row the other way round are a thread or a post with its
+///   reply, drawn joined by a line.
+/// - A fixed post (repost, pinned, no number) keeps its place among the
+///   groups; the groups take the remaining places, by the number of their
+///   last post, the one that put the group where it is in the timeline.
+pub fn arrange(posts: &[PostMeta]) -> Vec<u32> {
+    // (posts, number of the last one; None = fixed)
+    let mut units: Vec<(Vec<u32>, Option<u64>)> = vec![];
+    for (i, p) in posts.iter().enumerate() {
+        let n = if p.fixed { None } else { post_number(p.id.as_deref()) };
+        match (units.last_mut(), n) {
+            (Some((group, Some(last))), Some(n)) if n > *last => {
+                group.push(i as u32);
+                *last = n;
+            }
+            _ => units.push((vec![i as u32], n)),
+        }
+    }
+    let mut free: Vec<(Vec<u32>, u64)> = units.iter().filter_map(|(g, n)| n.map(|n| (g.clone(), n))).collect();
+    free.sort_by_key(|&(_, n)| n);
+    let mut free = free.into_iter();
+    units
+        .into_iter()
+        .flat_map(|(g, n)| match n {
+            Some(_) => free.next().map(|(g, _)| g).unwrap_or_default(),
+            None => g,
+        })
+        .collect()
+}
+
+/// `parts` in the order of `order` (posts by index); the parts of one post
+/// stay as shot. A part of a post not in `order` goes last.
+fn in_order<'a>(parts: impl Iterator<Item = &'a Part>, order: Option<&[u32]>) -> Vec<&'a Img> {
+    let mut parts: Vec<&Part> = parts.collect();
+    if let Some(order) = order {
+        let rank = |p: &Part| p.post.and_then(|i| order.iter().position(|&o| o == i)).unwrap_or(usize::MAX);
+        parts.sort_by_key(|p| rank(p));
+    }
+    parts.into_iter().map(|p| &p.img).collect()
 }
 
 /// Even margin around the finished picture, in the panel's CSS px.
@@ -360,6 +434,7 @@ pub async fn capture_begin(webview: Webview) -> Result<(), String> {
         label: webview.label().to_string(),
         next: 1,
         parts: vec![],
+        order: None,
         t: Timing { begun: Some(Instant::now()), ..Default::default() },
     });
     Ok(())
@@ -373,17 +448,22 @@ pub struct ShotResult {
 }
 
 /// Screenshot the calling panel and keep `crops` of it (in order).
+/// `posts`: for each crop, which post of the range it shows.
 #[tauri::command]
 pub async fn capture_shot(
     webview: Webview,
     view_w: f64,
     anon: bool,
     crops: Vec<Crop>,
+    posts: Option<Vec<u32>>,
     link: Option<bool>,
 ) -> Result<ShotResult, String> {
     let link = link.unwrap_or(false);
     if link && (anon || crops.len() != 1) {
         return Err("bad link shot".into());
+    }
+    if posts.as_ref().is_some_and(|p| p.len() != crops.len()) {
+        return Err("bad posts".into());
     }
     panel_only(&webview)?;
     if crops.is_empty() || crops.len() > MAX_CROPS_PER_SHOT {
@@ -400,10 +480,12 @@ pub async fn capture_shot(
     let snap_ms = ms(t0);
     let png_bytes = png.len() as u64;
     let t1 = Instant::now();
-    let (imgs, shot_px) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<Img>, (u32, u32)), String> {
+    type Cut = (Vec<(Option<u32>, Img)>, (u32, u32));
+    let (imgs, shot_px) = tauri::async_runtime::spawn_blocking(move || -> Result<Cut, String> {
         let shot = decode_rgba(&png)?;
         let px = (shot.w, shot.h);
-        Ok((crops.into_iter().filter_map(|c| crop(&shot, view_w, c)).collect(), px))
+        let post = |i: usize| posts.as_ref().map(|p| p[i]);
+        Ok((crops.into_iter().enumerate().filter_map(|(i, c)| Some((post(i), crop(&shot, view_w, c)?))).collect(), px))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -425,8 +507,8 @@ pub async fn capture_shot(
     s.t.wait_ms += wait_ms;
     s.t.take_ms += take_ms;
     s.t.read_ms += read_ms;
-    for img in imgs {
-        s.parts.push(Part { shot: id, anon, link, img });
+    for (post, img) in imgs {
+        s.parts.push(Part { shot: id, anon, link, post, img });
     }
     let px: u64 = s.parts.iter().filter(|p| p.anon == anon && !p.link).map(|p| p.img.w as u64 * p.img.h as u64).sum();
     Ok(ShotResult { id, full: px >= MAX_PIXELS })
@@ -443,6 +525,22 @@ pub async fn capture_drop(webview: Webview, id: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Decide the order the posts shot so far are stacked in (`arrange`) and
+/// return it, so capture.js knows which post ends up on top (the link line
+/// is that post's). `posts`: in screen order, as numbered in `capture_shot`.
+#[tauri::command]
+pub async fn capture_order(webview: Webview, posts: Vec<PostMeta>) -> Result<Vec<u32>, String> {
+    panel_only(&webview)?;
+    if posts.len() > MAX_POSTS {
+        return Err("bad posts".into());
+    }
+    let mut guard = session().lock().unwrap();
+    let s = guard.as_mut().filter(|s| s.label == webview.label()).ok_or("no capture in progress")?;
+    let order = arrange(&posts);
+    s.order = Some(order.clone());
+    Ok(order)
+}
+
 #[derive(Serialize, Clone)]
 struct Preview {
     w: u32,
@@ -455,6 +553,8 @@ struct Preview {
     people: u32,
     /// Stopped early (size limit or end of page).
     cut: bool,
+    /// Stacked oldest first, not as on screen.
+    sorted: bool,
 }
 
 /// Stack the crops and open the preview. Called with `cancel` to just end.
@@ -490,9 +590,11 @@ pub async fn capture_finish(
     }
     let t = std::mem::take(&mut s.t);
     let t_finish = Instant::now();
+    let sorted = s.order.as_ref().is_some_and(|o| o.iter().enumerate().any(|(i, &p)| i as u32 != p));
     let (anon, plain, scale) = tauri::async_runtime::spawn_blocking(move || {
-        let anon = stack(s.parts.iter().filter(|p| p.anon).map(|p| &p.img));
-        let plain = stack(s.parts.iter().filter(|p| !p.anon && !p.link).map(|p| &p.img));
+        let order = s.order.as_deref();
+        let anon = stack(in_order(s.parts.iter().filter(|p| p.anon), order).into_iter());
+        let plain = stack(in_order(s.parts.iter().filter(|p| !p.anon && !p.link), order).into_iter());
         let link = s.parts.iter().rev().find(|p| p.link).map(|p| p.img.clone());
         // Trim both to what has content in the plain one (the masks only
         // cover things inside it) and give them the same even margin.
@@ -529,8 +631,8 @@ pub async fn capture_finish(
     // care: they are cut at screenshot px / innerWidth, both zoomed alike.
     let zoom = crate::panel_zoom(&state, webview.label()).unwrap_or(1.0);
     let css_w = if scale.is_finite() && scale > 0.0 { anon.w as f64 / scale } else { css_w };
-    let preview = Preview { w: anon.w, h: anon.h, plain_h: plain.h, css_w: css_w * zoom, people, cut };
-    log::info!("capture: {}x{} from {}", anon.w, anon.h, webview.label());
+    let preview = Preview { w: anon.w, h: anon.h, plain_h: plain.h, css_w: css_w * zoom, people, cut, sorted };
+    log::info!("capture: {}x{} from {}{}", anon.w, anon.h, webview.label(), if sorted { ", oldest first" } else { "" });
     log::info!(
         "capture timing: scan {:.0} ms, shoot {:.0} ms (since begin {:.0} ms); {} shots ({} dropped) of {}x{} px via {}, \
          snap {:.0} ms (avg {:.0}, max {:.0}, {} KB png; main thread wait {:.0}, take {:.0}, read {:.0}, back {:.0}; {} page frames meanwhile), decode+crop {:.0} ms; finish (stack+trim) {:.0} ms",
@@ -771,6 +873,48 @@ mod tests {
         assert_eq!(px_at(&out, 8, 7), BG);
         // empty link shot: unchanged
         assert_eq!(with_link(&post, &canvas(5, 5, BG, &[]), 2, 1, BG), post);
+    }
+
+    fn metas(posts: &[(u64, bool)]) -> Vec<PostMeta> {
+        posts.iter().map(|&(id, fixed)| PostMeta { id: (id > 0).then(|| id.to_string()), fixed }).collect()
+    }
+
+    #[test]
+    fn arranging() {
+        let order = |posts: &[(u64, bool)]| arrange(&metas(posts));
+        // a profile: newest first -> oldest first
+        assert_eq!(order(&[(9, false), (8, false), (7, false)]), [2, 1, 0]);
+        // pinned on top and a repost of an old post in the middle stay put
+        assert_eq!(order(&[(2, true), (9, false), (8, false), (1, true), (7, false)]), [0, 4, 2, 3, 1]);
+        // a thread (5 then its reply 9) is drawn older first: kept together,
+        // placed by its last post, also when 7 was posted in between
+        assert_eq!(order(&[(5, false), (9, false), (7, false), (3, false)]), [3, 2, 0, 1]);
+        // a fixed post between groups does not split a group
+        assert_eq!(order(&[(9, false), (1, true), (3, false), (4, false)]), [2, 3, 1, 0]);
+        // no number (an ad): stays put
+        assert_eq!(order(&[(9, false), (0, false), (8, false)]), [2, 1, 0]);
+        // already oldest first, one post, nothing
+        assert_eq!(order(&[(1, false), (2, false), (3, false)]), [0, 1, 2]);
+        assert_eq!(order(&[(4, false)]), [0]);
+        assert!(order(&[]).is_empty());
+        // not a number: treated as fixed, nothing lost
+        let odd: Vec<PostMeta> = ["9", "1e3", "99999999999999999999999", "8"]
+            .iter()
+            .map(|id| PostMeta { id: Some(id.to_string()), fixed: false })
+            .collect();
+        assert_eq!(arrange(&odd), [3, 1, 2, 0]);
+    }
+
+    #[test]
+    fn stacking_in_order() {
+        let part = |post: Option<u32>, tag: u8| Part { shot: 1, anon: false, link: false, post, img: Img { w: 1, h: 1, rgba: vec![tag, 0, 0, 255] } };
+        // post 0 was taller than the screen: two parts
+        let parts = [part(Some(0), 10), part(Some(0), 11), part(Some(1), 20), part(Some(2), 30), part(None, 40)];
+        let tags = |order: Option<&[u32]>| in_order(parts.iter(), order).iter().map(|i| i.rgba[0]).collect::<Vec<_>>();
+        assert_eq!(tags(None), [10, 11, 20, 30, 40]);
+        assert_eq!(tags(Some(&[2, 1, 0])), [30, 20, 10, 11, 40]);
+        // a post the order doesn't name is not dropped
+        assert_eq!(tags(Some(&[1, 0])), [20, 10, 11, 30, 40]);
     }
 
     #[test]
