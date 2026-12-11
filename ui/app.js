@@ -364,7 +364,9 @@ function build() {
     if (i < L.panels.length - 1) {
       const d = document.createElement("div");
       d.className = "divider";
+      d.title = "끌어서 폭 조절 · 더블클릭하면 모두 같은 폭";
       d.addEventListener("pointerdown", (e) => startDrag(e, d, i));
+      d.addEventListener("dblclick", evenPanels);
       divsEl.append(d);
     }
   });
@@ -427,6 +429,17 @@ function place() {
 // At most one set_ratios is in flight; the newest position is kept and sent
 // when it returns, and the final position is committed (applied + saved)
 // once the in-flight call has finished.
+let dragEnd = Promise.resolve(); // settles when the last drag has committed
+
+// Double-click on any divider: every panel gets the same width. Waits for
+// the clicks' own drags to finish so their commit can't land after this one.
+async function evenPanels() {
+  await dragEnd;
+  if (!L || L.ratios.length < 2) return;
+  const n = L.ratios.length;
+  invoke("commit_layout", { ratios: L.ratios.map(() => 1 / n) }).catch(showError);
+}
+
 function startDrag(e, el, i) {
   if (e.button !== 0) return;
   e.preventDefault();
@@ -468,19 +481,24 @@ function startDrag(e, el, i) {
     queued = last;
     pump();
   };
-  const end = async (ev) => {
+  const end = (ev) => {
     if (done) return;
+    dragEnd = finish(ev);
+  };
+  const finish = async (ev) => {
     done = true;
     el.classList.remove("drag");
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", end);
     el.removeEventListener("pointercancel", end);
     el.removeEventListener("lostpointercapture", end);
-    if (ev.type === "pointerup") last = ratiosAt(ev.clientX);
+    if (ev.type === "pointerup" && ev.clientX !== startX) last = ratiosAt(ev.clientX);
     await inFlight;
+    // A plain click (no movement): nothing to apply or save.
+    if (last === start) return;
     // Panels were added/removed mid-drag: these ratios no longer fit.
     if (!L || L.ratios.length !== start.length) return;
-    invoke("commit_layout", { ratios: last }).catch(showError);
+    await invoke("commit_layout", { ratios: last }).catch(showError);
   };
   el.addEventListener("pointermove", move);
   el.addEventListener("pointerup", end);
