@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-capture-order"
+description = "Enables the capture_order command without any pre-configured scope."
+commands.allow = ["capture_order"]
+
+[[permission]]
+identifier = "deny-capture-order"
+description = "Denies the capture_order command without any pre-configured scope."
+commands.deny = ["capture_order"]

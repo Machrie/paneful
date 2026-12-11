@@ -18,6 +18,13 @@
 //      screenshot; if anything moved, the shot is dropped and retaken, so a
 //      frame where a mask may be off is never kept
 //
+// The picture is put together oldest post first: a profile shows the newest
+// on top, but a picture is read top to bottom. Reposts and pinned posts keep
+// their place (their time says nothing about where they are), a thread stays
+// together. Rust decides the order (capture.rs, arrange) from each post's
+// number and whether it has X's "재게시함" / "고정됨" line over it. Not on a
+// post's own page: that is a conversation, in X's order.
+//
 // Nothing is requested from X; only what the page shows is read.
 (() => {
   if (window.top !== window || window.__panefulCapture) return;
@@ -99,6 +106,16 @@
     const un = article.querySelector(S("userName"));
     const tt = article.querySelector(S("postText"));
     return "k:" + (un ? textOf(un) : "") + ":" + (tt ? textOf(tt).slice(0, 80) : "");
+  }
+
+  // What the stacking order depends on: the post's number, and whether X
+  // put a line over it ("재게시함", "고정됨", "마음에 들어 함"...). Such a
+  // post is where it is for another reason than its own time.
+  function metaOf(article) {
+    const m = statusOf(article);
+    const qbox = quoteBoxOf(article);
+    const fixed = [...article.querySelectorAll(S("socialContext"))].some((s) => !(qbox && qbox.contains(s)));
+    return { id: m ? m[2] : null, fixed, link: linkOf(article) };
   }
 
   // Parts of one post: author, quoted post, text blocks.
@@ -556,9 +573,11 @@
     return null;
   }
 
-  // Scan pass: keys in order from top to bottom, and everyone in them.
+  // Scan pass: keys in order from top to bottom (metas: the same posts,
+  // metaOf), and everyone in them.
   async function scan(top, bottom, P) {
     const keys = [];
+    const metas = [];
     const seen = new Set();
     const above = new Set();
     let started = false;
@@ -580,9 +599,10 @@
         if (above.has(k) || seen.has(k)) continue;
         seen.add(k);
         keys.push(k);
+        metas.push(metaOf(a));
         last = k;
         scanPeople(P, a);
-        if (k === bottom.key || keys.length >= MAX_POSTS) return { keys, cut: k !== bottom.key };
+        if (k === bottom.key || keys.length >= MAX_POSTS) return { keys, metas, cut: k !== bottom.key };
       }
       say(`캡쳐: 범위 확인 중… ${keys.length}개`);
       const before = window.scrollY;
@@ -592,7 +612,7 @@
         if (++stuck >= 3) break;
       } else stuck = 0;
     }
-    return { keys, cut: true };
+    return { keys, metas, cut: true };
   }
 
   // ------------------------------------------------ shoot pass
@@ -634,7 +654,7 @@
       if (top >= vh - 1) break;
       if (top < -1) return null; // part of it is above the screen: re-scroll
       const bottom = Math.min(end, vh);
-      crops.push({ x: r.left, y: top, w: r.width, h: bottom - top, a });
+      crops.push({ x: r.left, y: top, w: r.width, h: bottom - top, a, post: i });
       if (bottom < end - 0.5) {
         next = { i, off: off + (bottom - top) };
         break;
@@ -675,6 +695,7 @@
         viewW: window.innerWidth,
         anon,
         crops: crops.map(({ x, y, w, h }) => ({ x, y, w, h })),
+        posts: link ? null : crops.map((c) => c.post),
         link: !!link,
       });
     } finally {
@@ -683,7 +704,7 @@
     }
   }
 
-  // The first post's link, as a line of text in X's font and its gray, on
+  // The top post's link, as a line of text in X's font and its gray, on
   // the page background, shot in the overlay at the top of the column.
   // Rust puts it under the plain version only: a link names the author, so
   // the 익명 version never gets it. Text in a picture: it can't be clicked.
@@ -760,7 +781,7 @@
     try {
       say("캡쳐: 범위 확인 중…");
       const t0 = performance.now();
-      const { keys, cut } = await scan(top, bottom, P);
+      const { keys, metas, cut } = await scan(top, bottom, P);
       const scanMs = performance.now() - t0;
       if (abort) return;
       if (!keys.length) throw new Error("게시물을 읽지 못했다");
@@ -770,7 +791,6 @@
       const t1 = performance.now();
       const firstArt = await findArticle(top);
       if (!firstArt) throw new Error("첫 게시물을 다시 찾지 못했다");
-      const link = linkOf(firstArt);
       // X's gray: the post's time, or (rebuilt X, no <time>) its @handle.
       const p0 = partsOf(firstArt);
       const gray = firstArt.querySelector("time") || (p0.author && p0.author.handleEl);
@@ -805,6 +825,15 @@
         full = r.full;
       }
       if (abort) return;
+      // Oldest first, except on a post's own page. The link line is for
+      // the post that ends up on top.
+      const shotN = Math.min(keys.length, cur.i + (cur.off > 0 ? 1 : 0));
+      let topPost = 0;
+      if (shotN > 1 && !STATUS_RE.test(location.pathname)) {
+        const order = await call("capture_order", { posts: metas.slice(0, shotN).map(({ id, fixed }) => ({ id, fixed })) });
+        if (order.length) topPost = order[0];
+      }
+      const link = metas[topPost].link;
       if (link) await shootLink(link, col, look);
       if (abort) return;
       await call("capture_finish", {

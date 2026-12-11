@@ -25,6 +25,7 @@
     "allow-capture-begin",
     "allow-capture-shot",
     "allow-capture-drop",
+    "allow-capture-order",
     "allow-capture-finish"
   ]
 }

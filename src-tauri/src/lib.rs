@@ -2172,6 +2172,7 @@ pub fn run() {
             capture::capture_begin,
             capture::capture_shot,
             capture::capture_drop,
+            capture::capture_order,
             capture::capture_finish,
             capture::capture_close,
             capture::capture_slice,

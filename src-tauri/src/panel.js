@@ -22,7 +22,7 @@
 // The panel capability only allows `panel_focused`, `panel_unread`, `panel_view` and `panel_stuck` (log only), `shortcut`,
 // `panel_keys` / `panel_xkeys` (read the configured bindings), `paste_link`, `open_link`,
 // `send_link` and, for capture.js,
-// `capture_begin` / `capture_shot` / `capture_drop` / `capture_finish`.
+// `capture_begin` / `capture_shot` / `capture_drop` / `capture_order` / `capture_finish`.
 // Keep the key mapping in sync with ui/app.js.
 (() => {
   if (window.top !== window) return;
