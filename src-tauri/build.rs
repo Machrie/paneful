@@ -23,6 +23,7 @@ fn main() {
             "open_link",
             "send_link",
             "panel_stuck",
+            "panel_tap",
             "rename_account",
             "move_account",
             "set_key",
@@ -51,6 +52,7 @@ fn main() {
             "set_unread_badge",
             "set_notify",
             "set_wheel_zoom",
+            "set_media_tap",
         ]),
     ))
     .expect("failed to run tauri-build");

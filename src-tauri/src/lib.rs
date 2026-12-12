@@ -173,6 +173,8 @@ struct LayoutPayload {
     notify: bool,
     /// Modifier + wheel zooms a panel (settings checkbox).
     wheel_zoom: bool,
+    /// media.js reads X's API responses for video addresses.
+    media_tap: bool,
     /// Rules in effect and the last check, for the settings screen.
     rules: rules::Status,
 }
@@ -352,6 +354,7 @@ pub(crate) fn relayout<R: Runtime>(app: &AppHandle<R>) {
         unread_badge: s.unread_badge,
         notify: s.notify,
         wheel_zoom: s.wheel_zoom,
+        media_tap: s.media_tap,
         rules: rules_st,
     };
     let _ = app.emit_to(HOST, "layout", payload);
@@ -378,6 +381,7 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
     };
     let x_json = x_keys_json(&app.state::<AppState>().settings.lock().unwrap());
     let wheel = app.state::<AppState>().settings.lock().unwrap().wheel_zoom;
+    let tap = app.state::<AppState>().settings.lock().unwrap().media_tap;
     let app2 = app.clone();
     let label = panel_label(acc);
     let label2 = label.clone();
@@ -389,7 +393,7 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
             .replace("/*KEYS*/null", keys_json)
             .replace("/*XKEYS*/null", &x_json)
             .replace("/*WHEEL*/true", if wheel { "true" } else { "false" }))
-        .initialization_script(media::SCRIPT)
+        .initialization_script(media::SCRIPT.replace("/*TAP*/true", if tap { "true" } else { "false" }))
         .initialization_script(capture::SCRIPT)
         .initialization_script(LINKS_JS)
         // File drops from Explorer / Finder go to the page, so X's composer
@@ -408,6 +412,8 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
             // was made; a reload after a change would bring the old one back.
             let wheel = wv.app_handle().state::<AppState>().settings.lock().unwrap().wheel_zoom;
             let _ = wv.eval(wheel_js(wheel));
+            let tap = wv.app_handle().state::<AppState>().settings.lock().unwrap().media_tap;
+            let _ = wv.eval(tap_js(tap));
             let z = panel_zoom(&wv.app_handle().state::<AppState>(), wv.label());
             if let Some(z) = z.filter(|z| *z != 1.0) {
                 log::info!("[{}] page load: zoom {}% again", wv.label(), zoom::percent(z));
@@ -1947,6 +1953,86 @@ async fn set_wheel_zoom(app: AppHandle, state: State<'_, AppState>, on: bool) ->
     Ok(())
 }
 
+/// Tell a panel whether media.js reads X's API responses (`paneful-tap`).
+fn tap_js(on: bool) -> String {
+    format!("window.dispatchEvent(new CustomEvent('paneful-tap',{{detail:{on}}}))")
+}
+
+/// Settings checkbox: media.js reads X's API responses for video addresses.
+/// A panel's script starts with the value from when the panel was created,
+/// so a clean comparison needs an app restart after the change.
+#[tauri::command]
+async fn set_media_tap(app: AppHandle, state: State<'_, AppState>, on: bool) -> Result<(), String> {
+    let snapshot = {
+        let mut s = state.settings.lock().unwrap();
+        s.media_tap = on;
+        s.clone()
+    };
+    state.save(&snapshot);
+    log::info!("media tap {on}");
+    for acc in &snapshot.accounts {
+        if let Some(wv) = app.get_webview(&panel_label(acc)) {
+            let _ = wv.eval(tap_js(on));
+        }
+    }
+    relayout(&app);
+    Ok(())
+}
+
+/// media.js, once a minute: what its read of X's API responses has done on
+/// this page. Log only. `open` reads haven't ended (a response that never
+/// ends keeps its copy in memory); `oldest_path` is that request's API path.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn panel_tap(
+    state: State<'_, AppState>,
+    webview: Webview,
+    on: bool,
+    read: u64,
+    chars: u64,
+    open: u32,
+    oldest_secs: u64,
+    oldest_path: String,
+    page_secs: u64,
+) -> Result<(), String> {
+    if !is_panel(&state, &webview) {
+        return Err("not a panel".into());
+    }
+    let path: String = oldest_path.chars().filter(|c| c.is_ascii_graphic()).take(120).collect();
+    log::info!(
+        "[{}] tap {}: read {read} responses, {:.1}M chars, open {open} (oldest {oldest_secs}s {path}), page {page_secs}s",
+        webview.label(),
+        if on { "on" } else { "off" },
+        chars as f64 / 1e6,
+    );
+    Ok(())
+}
+
+/// Memory test: one log line a minute with each panel's size (macOS only:
+/// the Windows measurement has crashed on some WebView2 runtimes).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn log_memory<R: Runtime>(app: AppHandle<R>) {
+    let mb = |b: Option<u64>| b.map_or("?".to_string(), |b| format!("{}MB", b / 1_000_000));
+    loop {
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(60))).await;
+        let r = memory::measure(&app).await;
+        let panels: Vec<String> = r
+            .panels
+            .iter()
+            .map(|p| format!("panel-{} {}", p.id.replace('-', ""), if p.off { "off".into() } else { mb(p.bytes) }))
+            .collect();
+        let tap = app.state::<AppState>().settings.lock().unwrap().media_tap;
+        log::info!(
+            "mem: {}, host {}, app {}, total {}, tap {}",
+            panels.join(", "),
+            mb(r.host),
+            mb(r.app),
+            mb(r.total),
+            if tap { "on" } else { "off" },
+        );
+    }
+}
+
 /// Release page in the system browser.
 #[tauri::command]
 async fn open_update(app: AppHandle) -> Result<(), String> {
@@ -2138,6 +2224,8 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move { purge_pending_stores(&handle).await });
             }
+            #[cfg(target_os = "macos")]
+            tauri::async_runtime::spawn(log_memory(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2160,6 +2248,7 @@ pub fn run() {
             open_link,
             send_link,
             panel_stuck,
+            panel_tap,
             rename_account,
             move_account,
             set_key,
@@ -2187,7 +2276,8 @@ pub fn run() {
             set_rules_update,
             set_unread_badge,
             set_notify,
-            set_wheel_zoom
+            set_wheel_zoom,
+            set_media_tap
         ])
         .run(tauri::generate_context!())
         .expect("error while running paneful");
