@@ -53,6 +53,7 @@ fn main() {
             "set_notify",
             "set_wheel_zoom",
             "set_media_tap",
+            "set_test_off",
         ]),
     ))
     .expect("failed to run tauri-build");

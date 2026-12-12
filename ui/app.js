@@ -185,6 +185,11 @@ $("wheel-zoom").onchange = (e) =>
 $("media-tap").onchange = (e) =>
   invoke("set_media_tap", { on: e.target.checked }).catch((err) => settingsMsg(err, true));
 
+for (const el of document.querySelectorAll(".test-off")) {
+  el.onchange = () =>
+    invoke("set_test_off", { name: el.dataset.name, off: el.checked }).catch((err) => settingsMsg(err, true));
+}
+
 // ---- System notifications for new 알림 / 쪽지 (settings section)
 $("notify-auto").onchange = (e) =>
   invoke("set_notify", { on: e.target.checked }).catch((err) => settingsMsg(err, true));
@@ -251,6 +256,7 @@ function render() {
   $("badge-auto").checked = L.unread_badge !== false;
   $("notify-auto").checked = L.notify !== false;
   $("media-tap").checked = L.media_tap !== false;
+  for (const el of document.querySelectorAll(".test-off")) el.checked = (L.test_off || []).includes(el.dataset.name);
   if ($("wheel-zoom").checked !== !!L.wheel_zoom) {
     $("wheel-zoom").checked = !!L.wheel_zoom;
     buildKeys();

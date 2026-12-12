@@ -175,6 +175,8 @@ struct LayoutPayload {
     wheel_zoom: bool,
     /// media.js reads X's API responses for video addresses.
     media_tap: bool,
+    /// Memory test: panel scripts left out.
+    test_off: Vec<String>,
     /// Rules in effect and the last check, for the settings screen.
     rules: rules::Status,
 }
@@ -355,6 +357,7 @@ pub(crate) fn relayout<R: Runtime>(app: &AppHandle<R>) {
         notify: s.notify,
         wheel_zoom: s.wheel_zoom,
         media_tap: s.media_tap,
+        test_off: s.test_off.clone(),
         rules: rules_st,
     };
     let _ = app.emit_to(HOST, "layout", payload);
@@ -386,16 +389,34 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
     let label = panel_label(acc);
     let label2 = label.clone();
 
-    let builder = WebviewBuilder::new(&label, WebviewUrl::External(START_URL.parse().unwrap()))
-        .data_store_identifier(acc.store_id())
-        .initialization_script(rules_js)
-        .initialization_script(PANEL_JS
-            .replace("/*KEYS*/null", keys_json)
-            .replace("/*XKEYS*/null", &x_json)
-            .replace("/*WHEEL*/true", if wheel { "true" } else { "false" }))
-        .initialization_script(media::SCRIPT.replace("/*TAP*/true", if tap { "true" } else { "false" }))
-        .initialization_script(capture::SCRIPT)
-        .initialization_script(LINKS_JS)
+    // Memory test (settings > 고급): panel scripts left out of this panel.
+    // rules.js only serves the other scripts; it goes when they all do.
+    let off = app.state::<AppState>().settings.lock().unwrap().test_off.clone();
+    let on = |name: &str| !off.iter().any(|o| o == name);
+    log::info!("[{label}] panel scripts off: {off:?}");
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(START_URL.parse().unwrap()))
+        .data_store_identifier(acc.store_id());
+    if on("panel") || on("media") || on("capture") {
+        builder = builder.initialization_script(rules_js);
+    }
+    if on("panel") {
+        builder = builder.initialization_script(
+            PANEL_JS
+                .replace("/*KEYS*/null", keys_json)
+                .replace("/*XKEYS*/null", &x_json)
+                .replace("/*WHEEL*/true", if wheel { "true" } else { "false" }),
+        );
+    }
+    if on("media") {
+        builder = builder.initialization_script(media::SCRIPT.replace("/*TAP*/true", if tap { "true" } else { "false" }));
+    }
+    if on("capture") {
+        builder = builder.initialization_script(capture::SCRIPT);
+    }
+    if on("links") {
+        builder = builder.initialization_script(LINKS_JS);
+    }
+    let builder = builder
         // File drops from Explorer / Finder go to the page, so X's composer
         // takes them as attachments. With Tauri's handler on, wry swallows
         // them: on Windows it turns off WebView2's external drop and puts
@@ -1979,6 +2000,30 @@ async fn set_media_tap(app: AppHandle, state: State<'_, AppState>, on: bool) -> 
     Ok(())
 }
 
+/// Memory test: panel scripts that can be left out (settings.test_off).
+const TEST_SCRIPTS: &[&str] = &["panel", "media", "capture", "links"];
+
+/// Settings checkbox (고급 > 메모리 시험): leave a panel script out. Applies
+/// to panels created after the change, so restart the app.
+#[tauri::command]
+async fn set_test_off(app: AppHandle, state: State<'_, AppState>, name: String, off: bool) -> Result<(), String> {
+    if !TEST_SCRIPTS.contains(&name.as_str()) {
+        return Err("unknown script".into());
+    }
+    let snapshot = {
+        let mut s = state.settings.lock().unwrap();
+        s.test_off.retain(|n| n != &name);
+        if off {
+            s.test_off.push(name);
+        }
+        s.clone()
+    };
+    state.save(&snapshot);
+    log::info!("test off (next start): {:?}", snapshot.test_off);
+    relayout(&app);
+    Ok(())
+}
+
 /// media.js, once a minute: what its read of X's API responses has done on
 /// this page. Log only. `open` reads haven't ended (a response that never
 /// ends keeps its copy in memory); `oldest_path` is that request's API path.
@@ -2008,13 +2053,13 @@ async fn panel_tap(
     Ok(())
 }
 
-/// Memory test: one log line a minute with each panel's size (macOS only:
+/// Memory test: one log line every 30 seconds with each panel's size (macOS only:
 /// the Windows measurement has crashed on some WebView2 runtimes).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 async fn log_memory<R: Runtime>(app: AppHandle<R>) {
     let mb = |b: Option<u64>| b.map_or("?".to_string(), |b| format!("{}MB", b / 1_000_000));
     loop {
-        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(60))).await;
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(30))).await;
         let r = memory::measure(&app).await;
         let panels: Vec<String> = r
             .panels
@@ -2277,7 +2322,8 @@ pub fn run() {
             set_unread_badge,
             set_notify,
             set_wheel_zoom,
-            set_media_tap
+            set_media_tap,
+            set_test_off
         ])
         .run(tauri::generate_context!())
         .expect("error while running paneful");

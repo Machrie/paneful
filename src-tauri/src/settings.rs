@@ -107,6 +107,10 @@ pub struct Settings {
     /// on videos needs them). Off: nothing is read (memory test switch).
     #[serde(default = "yes")]
     pub media_tap: bool,
+    /// Memory test: panel scripts left out of new panels ("panel", "media",
+    /// "capture", "links").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_off: Vec<String>,
 }
 
 pub fn wheel_zoom_default() -> bool {
@@ -156,6 +160,7 @@ impl Default for Settings {
             notify: true,
             wheel_zoom: wheel_zoom_default(),
             media_tap: true,
+            test_off: vec![],
         }
     }
 }
@@ -229,6 +234,7 @@ impl Settings {
             notify: v.get("notify").and_then(|x| x.as_bool()).unwrap_or(true),
             wheel_zoom: v.get("wheel_zoom").and_then(|x| x.as_bool()).unwrap_or_else(wheel_zoom_default),
             media_tap: v.get("media_tap").and_then(|x| x.as_bool()).unwrap_or(true),
+            test_off: field(&v, "test_off"),
         })
     }
 
