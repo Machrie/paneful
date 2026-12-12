@@ -901,8 +901,12 @@ async fn panel_focused(app: AppHandle, state: State<'_, AppState>, webview: Webv
 /// - `zoom_in` / `zoom_out` / `zoom_reset`: Ctrl/Cmd + = / - / 0, page zoom
 ///   of the panel the key was pressed in; from the host UI the panel at
 ///   `index` (tab button) or the active one
-/// - `reload`: Ctrl/Cmd+R, reload the panel the key was pressed in (from the
-///   host UI the active one), same as the 새로고침 button
+/// - `reload`: Ctrl/Cmd+R, new posts in the panel the key was pressed in (from
+///   the host UI the active one) without loading the page again: panel.js
+///   takes `paneful-refresh` and has X refresh itself (see `refresh_js`). Not
+///   taken, or the panel is off or dead: a real reload
+/// - `hard_reload`: Ctrl/Cmd+Shift+R, load the page again, same as the
+///   새로고침 button
 #[tauri::command]
 async fn shortcut(
     app: AppHandle,
@@ -1112,9 +1116,10 @@ fn run_shortcut(
         "zoom_reset" => Some(0),
         _ => None,
     };
-    if action == "reload" {
+    if action == "reload" || action == "hard_reload" {
         // Same target rule as zoom: the panel the key was pressed in, else
         // the active one. Async: a dead panel is rebuilt (recreate_panel).
+        let soft = action == "reload";
         let target = caller
             .or_else(|| index.and_then(|i| ids.get(i).copied()))
             .or(active.filter(|a| ids.contains(a)))
@@ -1123,6 +1128,17 @@ fn run_shortcut(
             let label = format!("panel-{}", id.simple());
             if caller.is_none() {
                 focus_account(&app, id);
+            }
+            // In the page when it can be done there: every real reload left
+            // the old page's memory behind in the WebContent process (about
+            // 100 MB a time on the rebuilt X, macOS).
+            if soft && !is_off(&app, &label) && !health::is_dead(&label) {
+                if let Some(wv) = app.get_webview(&label) {
+                    if wv.eval(REFRESH_JS).is_ok() {
+                        log::info!("[{label}] reload: asked the page to refresh itself");
+                        return Ok(());
+                    }
+                }
             }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = reload_label(&app, &label).await {
@@ -1246,6 +1262,12 @@ fn go_js(url: &url::Url) -> String {
          if(window.dispatchEvent(e))location.assign(u);}})()"
     )
 }
+
+/// Ctrl/Cmd+R: ask the page to refresh itself (panel.js, `paneful-refresh`,
+/// cancelable). Not taken (panel.js can't do it on this page, or X isn't
+/// up): load the page again.
+const REFRESH_JS: &str = "(()=>{const e=new Event('paneful-refresh',{cancelable:true});\
+     if(window.dispatchEvent(e))location.reload();})()";
 
 /// The calling panel sat on X's loading logo and panel.js sent it to
 /// x.com/home (`why`: "timer" or "reload"). Log only.

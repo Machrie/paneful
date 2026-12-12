@@ -57,7 +57,7 @@ const keyText = (id) => {
   return k && k.caps.length ? k.caps.join("+") : "";
 };
 const withKey = (text, k) => (k ? `${text} (${k})` : text);
-const reloadTitle = () => withKey("새로고침", keyText("reload"));
+const reloadTitle = () => withKey("새로고침", keyText("hard_reload"));
 function updateTitles() {
   $("help").title = withKey("단축키", keyText("help"));
   $("settings-btn").title = withKey("설정", keyText("settings"));
@@ -522,7 +522,8 @@ const KEY_LABELS = {
   zoom_in: "패널 배율 키우기",
   zoom_out: "패널 배율 줄이기",
   zoom_reset: "패널 배율 100%",
-  reload: "패널 새로고침",
+  reload: "새 글 불러오기 (페이지는 그대로)",
+  hard_reload: "패널 새로고침 (페이지 다시 불러오기)",
   paste: "복사한 X 링크 열기",
 };
 // X's own shortcuts, only the ones that agree across several public lists
@@ -1001,7 +1002,7 @@ window.addEventListener(
     const a = keyOf(e);
     if (!a) return;
     e.preventDefault();
-    if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload"].includes(a.action)) return;
+    if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload", "hard_reload"].includes(a.action)) return;
     invoke("shortcut", a).catch(showError);
   },
   true,
