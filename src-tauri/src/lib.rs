@@ -173,10 +173,6 @@ struct LayoutPayload {
     notify: bool,
     /// Modifier + wheel zooms a panel (settings checkbox).
     wheel_zoom: bool,
-    /// media.js reads X's API responses for video addresses.
-    media_tap: bool,
-    /// Memory test: panel scripts left out.
-    test_off: Vec<String>,
     /// Rules in effect and the last check, for the settings screen.
     rules: rules::Status,
 }
@@ -356,8 +352,6 @@ pub(crate) fn relayout<R: Runtime>(app: &AppHandle<R>) {
         unread_badge: s.unread_badge,
         notify: s.notify,
         wheel_zoom: s.wheel_zoom,
-        media_tap: s.media_tap,
-        test_off: s.test_off.clone(),
         rules: rules_st,
     };
     let _ = app.emit_to(HOST, "layout", payload);
@@ -384,39 +378,20 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
     };
     let x_json = x_keys_json(&app.state::<AppState>().settings.lock().unwrap());
     let wheel = app.state::<AppState>().settings.lock().unwrap().wheel_zoom;
-    let tap = app.state::<AppState>().settings.lock().unwrap().media_tap;
     let app2 = app.clone();
     let label = panel_label(acc);
     let label2 = label.clone();
 
-    // Memory test (settings > 고급): panel scripts left out of this panel.
-    // rules.js only serves the other scripts; it goes when they all do.
-    let off = app.state::<AppState>().settings.lock().unwrap().test_off.clone();
-    let on = |name: &str| !off.iter().any(|o| o == name);
-    log::info!("[{label}] panel scripts off: {off:?}");
-    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(START_URL.parse().unwrap()))
-        .data_store_identifier(acc.store_id());
-    if on("panel") || on("media") || on("capture") {
-        builder = builder.initialization_script(rules_js);
-    }
-    if on("panel") {
-        builder = builder.initialization_script(
-            PANEL_JS
-                .replace("/*KEYS*/null", keys_json)
-                .replace("/*XKEYS*/null", &x_json)
-                .replace("/*WHEEL*/true", if wheel { "true" } else { "false" }),
-        );
-    }
-    if on("media") {
-        builder = builder.initialization_script(media::SCRIPT.replace("/*TAP*/true", if tap { "true" } else { "false" }));
-    }
-    if on("capture") {
-        builder = builder.initialization_script(capture::SCRIPT);
-    }
-    if on("links") {
-        builder = builder.initialization_script(LINKS_JS);
-    }
-    let builder = builder
+    let builder = WebviewBuilder::new(&label, WebviewUrl::External(START_URL.parse().unwrap()))
+        .data_store_identifier(acc.store_id())
+        .initialization_script(rules_js)
+        .initialization_script(PANEL_JS
+            .replace("/*KEYS*/null", keys_json)
+            .replace("/*XKEYS*/null", &x_json)
+            .replace("/*WHEEL*/true", if wheel { "true" } else { "false" }))
+        .initialization_script(media::SCRIPT)
+        .initialization_script(capture::SCRIPT)
+        .initialization_script(LINKS_JS)
         // File drops from Explorer / Finder go to the page, so X's composer
         // takes them as attachments. With Tauri's handler on, wry swallows
         // them: on Windows it turns off WebView2's external drop and puts
@@ -433,8 +408,6 @@ fn add_panel<R: Runtime>(window: &Window<R>, acc: &Account, rect: layout::Rect, 
             // was made; a reload after a change would bring the old one back.
             let wheel = wv.app_handle().state::<AppState>().settings.lock().unwrap().wheel_zoom;
             let _ = wv.eval(wheel_js(wheel));
-            let tap = wv.app_handle().state::<AppState>().settings.lock().unwrap().media_tap;
-            let _ = wv.eval(tap_js(tap));
             let z = panel_zoom(&wv.app_handle().state::<AppState>(), wv.label());
             if let Some(z) = z.filter(|z| *z != 1.0) {
                 log::info!("[{}] page load: zoom {}% again", wv.label(), zoom::percent(z));
@@ -928,8 +901,12 @@ async fn panel_focused(app: AppHandle, state: State<'_, AppState>, webview: Webv
 /// - `zoom_in` / `zoom_out` / `zoom_reset`: Ctrl/Cmd + = / - / 0, page zoom
 ///   of the panel the key was pressed in; from the host UI the panel at
 ///   `index` (tab button) or the active one
-/// - `reload`: Ctrl/Cmd+R, reload the panel the key was pressed in (from the
-///   host UI the active one), same as the 새로고침 button
+/// - `reload`: Ctrl/Cmd+R, new posts in the panel the key was pressed in (from
+///   the host UI the active one) without loading the page again: panel.js
+///   takes `paneful-refresh` and has X refresh itself (see `refresh_js`). Not
+///   taken, or the panel is off or dead: a real reload
+/// - `hard_reload`: Ctrl/Cmd+Shift+R, load the page again, same as the
+///   새로고침 button
 #[tauri::command]
 async fn shortcut(
     app: AppHandle,
@@ -1139,9 +1116,10 @@ fn run_shortcut(
         "zoom_reset" => Some(0),
         _ => None,
     };
-    if action == "reload" {
+    if action == "reload" || action == "hard_reload" {
         // Same target rule as zoom: the panel the key was pressed in, else
         // the active one. Async: a dead panel is rebuilt (recreate_panel).
+        let soft = action == "reload";
         let target = caller
             .or_else(|| index.and_then(|i| ids.get(i).copied()))
             .or(active.filter(|a| ids.contains(a)))
@@ -1150,6 +1128,17 @@ fn run_shortcut(
             let label = format!("panel-{}", id.simple());
             if caller.is_none() {
                 focus_account(&app, id);
+            }
+            // In the page when it can be done there: every real reload left
+            // the old page's memory behind in the WebContent process (about
+            // 100 MB a time on the rebuilt X, macOS).
+            if soft && !is_off(&app, &label) && !health::is_dead(&label) {
+                if let Some(wv) = app.get_webview(&label) {
+                    if wv.eval(REFRESH_JS).is_ok() {
+                        log::info!("[{label}] reload: asked the page to refresh itself");
+                        return Ok(());
+                    }
+                }
             }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = reload_label(&app, &label).await {
@@ -1273,6 +1262,12 @@ fn go_js(url: &url::Url) -> String {
          if(window.dispatchEvent(e))location.assign(u);}})()"
     )
 }
+
+/// Ctrl/Cmd+R: ask the page to refresh itself (panel.js, `paneful-refresh`,
+/// cancelable). Not taken (panel.js can't do it on this page, or X isn't
+/// up): load the page again.
+const REFRESH_JS: &str = "(()=>{const e=new Event('paneful-refresh',{cancelable:true});\
+     if(window.dispatchEvent(e))location.reload();})()";
 
 /// The calling panel sat on X's loading logo and panel.js sent it to
 /// x.com/home (`why`: "timer" or "reload"). Log only.
@@ -1974,110 +1969,6 @@ async fn set_wheel_zoom(app: AppHandle, state: State<'_, AppState>, on: bool) ->
     Ok(())
 }
 
-/// Tell a panel whether media.js reads X's API responses (`paneful-tap`).
-fn tap_js(on: bool) -> String {
-    format!("window.dispatchEvent(new CustomEvent('paneful-tap',{{detail:{on}}}))")
-}
-
-/// Settings checkbox: media.js reads X's API responses for video addresses.
-/// A panel's script starts with the value from when the panel was created,
-/// so a clean comparison needs an app restart after the change.
-#[tauri::command]
-async fn set_media_tap(app: AppHandle, state: State<'_, AppState>, on: bool) -> Result<(), String> {
-    let snapshot = {
-        let mut s = state.settings.lock().unwrap();
-        s.media_tap = on;
-        s.clone()
-    };
-    state.save(&snapshot);
-    log::info!("media tap {on}");
-    for acc in &snapshot.accounts {
-        if let Some(wv) = app.get_webview(&panel_label(acc)) {
-            let _ = wv.eval(tap_js(on));
-        }
-    }
-    relayout(&app);
-    Ok(())
-}
-
-/// Memory test: panel scripts that can be left out (settings.test_off).
-const TEST_SCRIPTS: &[&str] = &["panel", "media", "capture", "links"];
-
-/// Settings checkbox (고급 > 메모리 시험): leave a panel script out. Applies
-/// to panels created after the change, so restart the app.
-#[tauri::command]
-async fn set_test_off(app: AppHandle, state: State<'_, AppState>, name: String, off: bool) -> Result<(), String> {
-    if !TEST_SCRIPTS.contains(&name.as_str()) {
-        return Err("unknown script".into());
-    }
-    let snapshot = {
-        let mut s = state.settings.lock().unwrap();
-        s.test_off.retain(|n| n != &name);
-        if off {
-            s.test_off.push(name);
-        }
-        s.clone()
-    };
-    state.save(&snapshot);
-    log::info!("test off (next start): {:?}", snapshot.test_off);
-    relayout(&app);
-    Ok(())
-}
-
-/// media.js, once a minute: what its read of X's API responses has done on
-/// this page. Log only. `open` reads haven't ended (a response that never
-/// ends keeps its copy in memory); `oldest_path` is that request's API path.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn panel_tap(
-    state: State<'_, AppState>,
-    webview: Webview,
-    on: bool,
-    read: u64,
-    chars: u64,
-    open: u32,
-    oldest_secs: u64,
-    oldest_path: String,
-    page_secs: u64,
-) -> Result<(), String> {
-    if !is_panel(&state, &webview) {
-        return Err("not a panel".into());
-    }
-    let path: String = oldest_path.chars().filter(|c| c.is_ascii_graphic()).take(120).collect();
-    log::info!(
-        "[{}] tap {}: read {read} responses, {:.1}M chars, open {open} (oldest {oldest_secs}s {path}), page {page_secs}s",
-        webview.label(),
-        if on { "on" } else { "off" },
-        chars as f64 / 1e6,
-    );
-    Ok(())
-}
-
-/// Memory test: one log line every 30 seconds with each panel's size (macOS only:
-/// the Windows measurement has crashed on some WebView2 runtimes).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-async fn log_memory<R: Runtime>(app: AppHandle<R>) {
-    let mb = |b: Option<u64>| b.map_or("?".to_string(), |b| format!("{}MB", b / 1_000_000));
-    loop {
-        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(30))).await;
-        let r = memory::measure(&app).await;
-        let panels: Vec<String> = r
-            .panels
-            .iter()
-            .map(|p| format!("panel-{} {}", p.id.replace('-', ""), if p.off { "off".into() } else { mb(p.bytes) }))
-            .collect();
-        let tap = app.state::<AppState>().settings.lock().unwrap().media_tap;
-        log::info!(
-            "mem: {}, host {}, app {}, total {}, tap {}",
-            panels.join(", "),
-            mb(r.host),
-            mb(r.app),
-            mb(r.total),
-            if tap { "on" } else { "off" },
-        );
-    }
-}
-
 /// Release page in the system browser.
 #[tauri::command]
 async fn open_update(app: AppHandle) -> Result<(), String> {
@@ -2269,8 +2160,6 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move { purge_pending_stores(&handle).await });
             }
-            #[cfg(target_os = "macos")]
-            tauri::async_runtime::spawn(log_memory(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2293,7 +2182,6 @@ pub fn run() {
             open_link,
             send_link,
             panel_stuck,
-            panel_tap,
             rename_account,
             move_account,
             set_key,
@@ -2321,9 +2209,7 @@ pub fn run() {
             set_rules_update,
             set_unread_badge,
             set_notify,
-            set_wheel_zoom,
-            set_media_tap,
-            set_test_off
+            set_wheel_zoom
         ])
         .run(tauri::generate_context!())
         .expect("error while running paneful");

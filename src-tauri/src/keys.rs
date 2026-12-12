@@ -14,7 +14,7 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 pub const GLOBAL: &str = "global";
 
 /// In-app shortcuts: (id, default). Panel focus (Ctrl/Cmd+1..9) is fixed.
-pub const APP: [(&str, &str); 13] = [
+pub const APP: [(&str, &str); 14] = [
     ("next", "Control+Tab"),
     ("prev", "Control+Shift+Tab"),
     ("bar", "CommandOrControl+Shift+H"),
@@ -30,9 +30,12 @@ pub const APP: [(&str, &str); 13] = [
     ("zoom_in", "CommandOrControl+Equal"),
     ("zoom_out", "CommandOrControl+Minus"),
     ("zoom_reset", "CommandOrControl+0"),
-    // Reload the panel the key is pressed in (or the active one). X's own
-    // `r` (reply) is a bare key, so Ctrl/Cmd+R doesn't take it away.
+    // New posts in the panel the key is pressed in (or the active one),
+    // inside the page where X can do it, else a reload. X's own `r` (reply)
+    // is a bare key, so Ctrl/Cmd+R doesn't take it away.
     ("reload", "CommandOrControl+R"),
+    // Load the page again (what Ctrl/Cmd+R used to do).
+    ("hard_reload", "CommandOrControl+Shift+R"),
     // Open the X link on the clipboard in the panel the key is pressed in
     // (or the active one), after asking. Handled in panel.js. Set to
     // Ctrl/Cmd+V it only works outside text fields (there it stays a paste).
@@ -215,7 +218,8 @@ pub fn label(id: &str) -> &'static str {
         "zoom_in" => "패널 배율 키우기",
         "zoom_out" => "패널 배율 줄이기",
         "zoom_reset" => "패널 배율 100%",
-        "reload" => "패널 새로고침",
+        "reload" => "새 글 불러오기",
+        "hard_reload" => "패널 새로고침",
         "paste" => "복사한 X 링크 열기",
         _ => "?",
     }

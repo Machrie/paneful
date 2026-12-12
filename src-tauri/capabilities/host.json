@@ -39,8 +39,6 @@
     "allow-set-rules-update",
     "allow-set-unread-badge",
     "allow-set-notify",
-    "allow-set-wheel-zoom",
-    "allow-set-media-tap",
-    "allow-set-test-off"
+    "allow-set-wheel-zoom"
   ]
 }

@@ -139,10 +139,10 @@
       // Zoom while picking posts for a capture would change the crop sizes.
       if (a.action.startsWith("zoom_") && capturing()) return;
       // Holding a toggle key would flip it on and off; only the first press counts.
-      if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload"].includes(a.action)) return;
+      if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload", "hard_reload"].includes(a.action)) return;
       // Reloading a panel stuck on X's loading logo loads the same stuck
       // address again: go home instead (see goHome).
-      if (a.action === "reload" && stuck() && goHome("reload", true)) return;
+      if ((a.action === "reload" || a.action === "hard_reload") && stuck() && goHome("reload", true)) return;
       // This page knows which post is meant; Rust only opens it.
       if (a.action === "send") startPick();
       else if (a.action === "paste") {
@@ -513,6 +513,37 @@
     const to = u.pathname + u.search + u.hash;
     if (location.pathname + location.search + location.hash !== to) history.pushState(null, "", to);
     window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+  });
+
+  // ---- new posts without loading the page again (Ctrl/Cmd+R)
+  // Rust sends `paneful-refresh` (cancelable). Taken here when this page is
+  // one of X's own menu pages (home, notifications, messages, ...): the menu
+  // link of the page we are on is clicked, which is how X itself refreshes
+  // a page it is already showing (from the top: X only scrolls up when the
+  // page is scrolled down). No new document, so nothing of the old page is
+  // left behind in memory. Not taken (a post, someone's profile, a search,
+  // X not up, another site): Rust's snippet reloads the page.
+  const menuLinkHere = () => {
+    const here = location.pathname.replace(/\/+$/, "") || "/";
+    for (const a of document.querySelectorAll("a[href]")) {
+      const href = (a.getAttribute("href") || "").replace(/\/+$/, "") || "/";
+      if (href !== here) continue;
+      // Not a link inside the page's own content (a post, a profile header).
+      if (a.closest(S("column")) || a.closest(S("post")) || a.closest(S("modal"))) continue;
+      return a;
+    }
+    return null;
+  };
+  window.addEventListener("paneful-refresh", (e) => {
+    if (!onX() || !started()) return;
+    let a = null;
+    try {
+      a = menuLinkHere();
+    } catch (_) {}
+    if (!a) return;
+    e.preventDefault();
+    window.scrollTo(0, 0);
+    a.click();
   });
 
   // ---- stuck on X's loading logo

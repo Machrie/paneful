@@ -8,8 +8,8 @@
 //   video with its own uploaded thumbnail, media/<key> (the same key as the
 //   media entity's media_url_https). Last resort: the post's only video.
 // Saving happens only on a trusted click; Rust fetches the file without
-// cookies. The click opens a trigger URL that the panel's new-window
-// handler intercepts. The only IPC call here is `panel_tap` (a log line).
+// cookies. Panels have no IPC: the click opens a trigger URL that the
+// panel's new-window handler intercepts.
 (() => {
   if (window.top !== window || window.__panefulMedia) return;
   Object.defineProperty(window, "__panefulMedia", { value: true });
@@ -99,28 +99,16 @@
   }
 
   // Read-only taps: responses are passed through untouched.
-  // `tapOn` (settings: 영상 주소 읽기) turns them off; the value is from when
-  // the panel was created, then kept current by the `paneful-tap` event.
-  let tapOn = /*TAP*/true;
-  window.addEventListener("paneful-tap", (e) => (tapOn = e.detail === true));
-  // Counters for the log (tapReport below): responses read, their size, and
-  // the reads that haven't ended (a response that never ends keeps its copy).
-  const tap = { n: 0, chars: 0 };
-  const open = new Set(); // { t: performance.now() at the response, path }
   const XHR = XMLHttpRequest.prototype;
   const origOpen = XHR.open;
   XHR.open = function (method, url) {
     try {
       const u = new URL(url, location.href).href;
-      if (tapOn && isApi(u)) {
+      if (isApi(u)) {
         this.addEventListener("load", function () {
           try {
-            if (!tapOn) return;
-            tap.n++;
-            if (this.responseType === "" || this.responseType === "text") {
-              tap.chars += this.responseText.length;
-              absorb(this.responseText);
-            } else if (this.responseType === "json") walk(this.response, 0);
+            if (this.responseType === "" || this.responseType === "text") absorb(this.responseText);
+            else if (this.responseType === "json") walk(this.response, 0);
           } catch (_) {}
         });
       }
@@ -132,46 +120,12 @@
     const p = origFetch.apply(this, arguments);
     try {
       const u = typeof input === "string" ? input : input && input.url;
-      const url = new URL(u, location.href);
-      if (tapOn && isApi(url.href)) {
-        p.then((r) => {
-          const k = { t: performance.now(), path: url.pathname };
-          open.add(k);
-          return r
-            .clone()
-            .text()
-            .then((s) => {
-              tap.n++;
-              tap.chars += s.length;
-              absorb(s);
-            })
-            .finally(() => open.delete(k));
-        }).catch(() => {});
+      if (isApi(new URL(u, location.href).href)) {
+        p.then((r) => r.clone().text().then(absorb)).catch(() => {});
       }
     } catch (_) {}
     return p;
   };
-
-  // Once a minute, one log line (Rust: panel_tap, numbers and a path only):
-  // is the tap on, how much it has read on this page, and how many reads
-  // are still open with the oldest one's age and API path.
-  const tapReport = () => {
-    const t = window.__TAURI_INTERNALS__;
-    if (!t || location.hostname !== "x.com") return;
-    const now = performance.now();
-    let oldest = null;
-    for (const k of open) if (!oldest || k.t < oldest.t) oldest = k;
-    t.invoke("panel_tap", {
-      on: tapOn,
-      read: tap.n,
-      chars: tap.chars,
-      open: open.size,
-      oldestSecs: oldest ? Math.round((now - oldest.t) / 1000) : 0,
-      oldestPath: oldest ? oldest.path : "",
-      pageSecs: Math.round(now / 1000),
-    }).catch(() => {});
-  };
-  setInterval(tapReport, 60000);
 
   // ------------------------------------------------ media under the pointer
   // Only media uploaded to a post: the tweetPhoto box in timelines/threads,

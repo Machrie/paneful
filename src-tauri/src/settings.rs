@@ -103,14 +103,6 @@ pub struct Settings {
     /// trackpad is a wheel and ran the zoom up and down. The keys stay.
     #[serde(default = "wheel_zoom_default")]
     pub wheel_zoom: bool,
-    /// media.js reads X's API responses for video addresses (the save button
-    /// on videos needs them). Off: nothing is read (memory test switch).
-    #[serde(default = "yes")]
-    pub media_tap: bool,
-    /// Memory test: panel scripts left out of new panels ("panel", "media",
-    /// "capture", "links").
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub test_off: Vec<String>,
 }
 
 pub fn wheel_zoom_default() -> bool {
@@ -159,8 +151,6 @@ impl Default for Settings {
             unread_badge: true,
             notify: true,
             wheel_zoom: wheel_zoom_default(),
-            media_tap: true,
-            test_off: vec![],
         }
     }
 }
@@ -233,8 +223,6 @@ impl Settings {
             unread_badge: v.get("unread_badge").and_then(|x| x.as_bool()).unwrap_or(true),
             notify: v.get("notify").and_then(|x| x.as_bool()).unwrap_or(true),
             wheel_zoom: v.get("wheel_zoom").and_then(|x| x.as_bool()).unwrap_or_else(wheel_zoom_default),
-            media_tap: v.get("media_tap").and_then(|x| x.as_bool()).unwrap_or(true),
-            test_off: field(&v, "test_off"),
         })
     }
 
@@ -402,7 +390,6 @@ mod tests {
         assert!(l.unread_badge);
         assert!(l.notify);
         assert_eq!(l.wheel_zoom, wheel_zoom_default());
-        assert!(l.media_tap);
     }
 
     #[test]

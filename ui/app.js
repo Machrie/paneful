@@ -57,7 +57,7 @@ const keyText = (id) => {
   return k && k.caps.length ? k.caps.join("+") : "";
 };
 const withKey = (text, k) => (k ? `${text} (${k})` : text);
-const reloadTitle = () => withKey("새로고침", keyText("reload"));
+const reloadTitle = () => withKey("새로고침", keyText("hard_reload"));
 function updateTitles() {
   $("help").title = withKey("단축키", keyText("help"));
   $("settings-btn").title = withKey("설정", keyText("settings"));
@@ -181,15 +181,6 @@ $("rules-auto").onchange = (e) =>
 $("wheel-zoom").onchange = (e) =>
   invoke("set_wheel_zoom", { on: e.target.checked }).catch((err) => settingsMsg(err, true));
 
-// ---- media.js reads X's API responses (settings > 고급, memory test)
-$("media-tap").onchange = (e) =>
-  invoke("set_media_tap", { on: e.target.checked }).catch((err) => settingsMsg(err, true));
-
-for (const el of document.querySelectorAll(".test-off")) {
-  el.onchange = () =>
-    invoke("set_test_off", { name: el.dataset.name, off: el.checked }).catch((err) => settingsMsg(err, true));
-}
-
 // ---- System notifications for new 알림 / 쪽지 (settings section)
 $("notify-auto").onchange = (e) =>
   invoke("set_notify", { on: e.target.checked }).catch((err) => settingsMsg(err, true));
@@ -255,8 +246,6 @@ function render() {
   renderRules();
   $("badge-auto").checked = L.unread_badge !== false;
   $("notify-auto").checked = L.notify !== false;
-  $("media-tap").checked = L.media_tap !== false;
-  for (const el of document.querySelectorAll(".test-off")) el.checked = (L.test_off || []).includes(el.dataset.name);
   if ($("wheel-zoom").checked !== !!L.wheel_zoom) {
     $("wheel-zoom").checked = !!L.wheel_zoom;
     buildKeys();
@@ -533,7 +522,8 @@ const KEY_LABELS = {
   zoom_in: "패널 배율 키우기",
   zoom_out: "패널 배율 줄이기",
   zoom_reset: "패널 배율 100%",
-  reload: "패널 새로고침",
+  reload: "새 글 불러오기 (페이지는 그대로)",
+  hard_reload: "패널 새로고침 (페이지 다시 불러오기)",
   paste: "복사한 X 링크 열기",
 };
 // X's own shortcuts, only the ones that agree across several public lists
@@ -1012,7 +1002,7 @@ window.addEventListener(
     const a = keyOf(e);
     if (!a) return;
     e.preventDefault();
-    if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload"].includes(a.action)) return;
+    if (e.repeat && ["bar", "help", "settings", "capture", "zoom", "send", "reload", "hard_reload"].includes(a.action)) return;
     invoke("shortcut", a).catch(showError);
   },
   true,
