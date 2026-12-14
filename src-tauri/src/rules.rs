@@ -66,6 +66,9 @@ pub const SELECTORS: &[&str] = &[
     // Candidates for X's "Show N posts" button at the top of a timeline;
     // panel.js checks place, size and text before it clicks one.
     "newPosts",
+    // X before the 2026 rebuild is on screen: panel.js draws its loading
+    // bar only there (the rebuilt X shows its own).
+    "legacy",
 ];
 /// avatarPath, emojiPath: plain substrings matched against image URLs
 /// (String.includes). hrefAttr: an attribute name, read with getAttribute.

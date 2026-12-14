@@ -522,7 +522,10 @@
   // ---- loading bar
   // A thin moving line along the top of the panel while it is loading: X
   // before the 2026 rebuild shows nothing of its own, so a refresh looked
-  // the same as a panel that hung. Shown
+  // the same as a panel that hung. Only on that X (S("legacy")): the rebuilt
+  // one flashes its logo. A new document can't tell which X it will be, so
+  // what the last page of this panel was is kept in localStorage; a panel
+  // not seen yet gets no bar. Shown
   // - from the start of every x.com document until X has drawn a post (or
   //   a few seconds after a page without posts is up),
   // - when Rust is about to load the page again (`paneful-loading`, sent to
@@ -585,7 +588,24 @@
     barEnd = setTimeout(hideBar, Math.max(0, 500 - (Date.now() - barAt)));
   };
   window.addEventListener("paneful-capture", hideBar);
-  window.addEventListener("paneful-loading", () => showBar(20000));
+  const LEGACY_KEY = "paneful.legacyUi";
+  const legacyNow = () => {
+    try {
+      return !!document.querySelector(S("legacy"));
+    } catch (_) {
+      return false;
+    }
+  };
+  const legacyLast = () => {
+    try {
+      return localStorage.getItem(LEGACY_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  };
+  window.addEventListener("paneful-loading", () => {
+    if (onX() && started() ? legacyNow() : legacyLast()) showBar(20000);
+  });
 
   // ---- "게시물 N개 표시" after a refresh
   // X draws the timeline it already had and puts posts that came in since
@@ -643,7 +663,7 @@
   // bar until X has drawn a post, and the button watched for a while after.
   if (onX()) {
     const LOAD_MS = 20000;
-    showBar(LOAD_MS);
+    if (legacyLast()) showBar(LOAD_MS);
     watchNewPosts(30000);
     let upAt = 0;
     const loadTick = setInterval(() => {
@@ -652,7 +672,15 @@
       try {
         post = document.querySelector(S("post"));
       } catch (_) {}
-      if (!upAt && started()) upAt = Date.now();
+      if (!upAt && started()) {
+        upAt = Date.now();
+        // Which X this is, for the next load; the rebuilt one gets no bar.
+        const legacy = legacyNow();
+        try {
+          localStorage.setItem(LEGACY_KEY, legacy ? "1" : "0");
+        } catch (_) {}
+        if (!legacy) hideBar();
+      }
       // A page without posts (messages, settings): a few seconds after X is up.
       if (post || (upAt && Date.now() - upAt > 4000) || Date.now() - bornAt > LOAD_MS) {
         clearInterval(loadTick);
@@ -671,7 +699,7 @@
   // X not up, another site): Rust's snippet reloads the page.
   // The loading bar runs until a request to X's API (R.text("apiPath"))
   // that began after the click has come back, at most SOFT_MS.
-  const SOFT_MS = 8000;
+  const SOFT_MS = 3000;
   let softAt = 0; // performance.now() of the click while waiting, else 0
   try {
     new PerformanceObserver((list) => {
@@ -705,8 +733,10 @@
     if (!a) return;
     e.preventDefault();
     window.scrollTo(0, 0);
-    softAt = performance.now();
-    showBar(SOFT_MS);
+    if (legacyNow()) {
+      softAt = performance.now();
+      showBar(SOFT_MS);
+    }
     watchNewPosts(10000);
     a.click();
   });
