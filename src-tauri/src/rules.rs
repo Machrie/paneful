@@ -63,10 +63,15 @@ pub const SELECTORS: &[&str] = &[
     "notifLink",
     "dmLink",
     "badge",
+    // Candidates for X's "Show N posts" button at the top of a timeline;
+    // panel.js checks place, size and text before it clicks one.
+    "newPosts",
 ];
 /// avatarPath, emojiPath: plain substrings matched against image URLs
 /// (String.includes). hrefAttr: an attribute name, read with getAttribute.
-pub const TEXTS: &[&str] = &["avatarPath", "emojiPath", "hrefAttr"];
+/// apiPath: substring of the addresses X asks for its data (String.includes
+/// on resource timing names; panel.js, end of the loading bar).
+pub const TEXTS: &[&str] = &["avatarPath", "emojiPath", "hrefAttr", "apiPath"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

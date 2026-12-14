@@ -1,5 +1,5 @@
 // Injected into every x.com panel (main frame only) before x.com's own
-// scripts. Six jobs, nothing else:
+// scripts. These jobs, nothing else:
 // 1. tell the app when this panel gets keyboard focus (active-panel marker)
 // 2. catch the app's own shortcuts before x.com sees them (and Ctrl/Cmd +
 //    wheel for zoom)
@@ -19,6 +19,9 @@
 // 7. X's own shortcuts moved in settings: outside text fields, the user's
 //    key is swallowed and X gets its own key instead; X's old key is
 //    swallowed once moved or turned off.
+// 8. a thin loading bar along the top while the panel loads or refreshes
+// 9. after a refresh, click X's "게시물 N개 표시" button so the new posts
+//    show at once
 // The panel capability only allows `panel_focused`, `panel_unread`, `panel_view` and `panel_stuck` (log only), `shortcut`,
 // `panel_keys` / `panel_xkeys` (read the configured bindings), `paste_link`, `open_link`,
 // `send_link` and, for capture.js,
@@ -500,6 +503,7 @@
   // (another site, X not up yet), Rust's snippet loads the address. A full
   // load of a post address used to leave macOS panels on X's loading logo.
   const onX = () => location.hostname === "x.com";
+  const bornAt = Date.now(); // this document began
   const started = () => !!document.querySelector(S("booted"));
   window.addEventListener("paneful-go", (e) => {
     let u;
@@ -515,6 +519,148 @@
     window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
   });
 
+  // ---- loading bar
+  // A thin moving line along the top of the panel while it is loading: X
+  // before the 2026 rebuild shows nothing of its own, so a refresh looked
+  // the same as a panel that hung. Shown
+  // - from the start of every x.com document until X has drawn a post (or
+  //   a few seconds after a page without posts is up),
+  // - when Rust is about to load the page again (`paneful-loading`, sent to
+  //   the old page, which stays on screen until the new one arrives),
+  // - during Ctrl/Cmd+R inside the page, until X's request for the new posts
+  //   has come back (below).
+  // Closed shadow root and inline styles only, like the message box. Never
+  // during a capture: it would be in the screenshots.
+  let bar = null; // { host, anim }
+  let barOn = false;
+  let barAt = 0;
+  let barTimer = 0;
+  let barEnd = 0;
+  const ensureBar = () => {
+    if (bar) return bar;
+    const host = document.createElement("div");
+    host.style.cssText =
+      "all:initial;position:fixed;left:0;right:0;top:0;height:3px;z-index:2147483647;pointer-events:none;overflow:hidden;";
+    const line = document.createElement("div");
+    line.style.cssText = "position:absolute;top:0;bottom:0;left:0;width:40%;background:#1d9bf0;border-radius:2px;";
+    host.attachShadow({ mode: "closed" }).append(line);
+    let anim = null;
+    try {
+      anim = line.animate([{ transform: "translateX(-100%)" }, { transform: "translateX(250%)" }], {
+        duration: 1100,
+        iterations: Infinity,
+        easing: "ease-in-out",
+      });
+    } catch (_) {
+      line.style.width = "100%"; // no Web Animations: a still line
+    }
+    bar = { host, anim };
+    return bar;
+  };
+  // Also puts the bar back if the page threw it out (X building its page).
+  const mountBar = () => {
+    if (barOn && document.documentElement && !bar.host.isConnected) document.documentElement.appendChild(bar.host);
+  };
+  const hideBar = () => {
+    clearTimeout(barTimer);
+    clearTimeout(barEnd);
+    barOn = false;
+    if (bar) bar.host.remove();
+  };
+  // Up for at most `ms`; whoever started it ends it sooner (endBar).
+  const showBar = (ms) => {
+    if (capturing()) return;
+    ensureBar();
+    if (!barOn) barAt = Date.now();
+    barOn = true;
+    mountBar();
+    clearTimeout(barTimer);
+    clearTimeout(barEnd);
+    barTimer = setTimeout(hideBar, ms);
+  };
+  // Not gone in a blink: a refresh that came back at once still shows.
+  const endBar = () => {
+    if (!barOn) return;
+    clearTimeout(barEnd);
+    barEnd = setTimeout(hideBar, Math.max(0, 500 - (Date.now() - barAt)));
+  };
+  window.addEventListener("paneful-capture", hideBar);
+  window.addEventListener("paneful-loading", () => showBar(20000));
+
+  // ---- "게시물 N개 표시" after a refresh
+  // X draws the timeline it already had and puts posts that came in since
+  // behind a "Show N posts" button at the top, so a refresh after a while
+  // showed only that button and it took a second refresh to see the posts.
+  // For a few seconds after a refresh (a page load, or Ctrl/Cmd+R below)
+  // that button is clicked for the user. Never at other times: new posts
+  // that arrive while reading stay behind the button, as X means them to.
+  // The button has no name of its own in the page and its words depend on
+  // the language, so besides the rule (S("newPosts")) it must: sit above
+  // the first post, on screen, across most of the column, with a short text
+  // that has a number in it and nothing else inside (no link, no picture).
+  const newPostsButton = () => {
+    const col = document.querySelector(S("column"));
+    const first = col && col.querySelector(S("post"));
+    if (!first) return null;
+    const cw = col.getBoundingClientRect().width;
+    const top = first.getBoundingClientRect().top;
+    for (const b of col.querySelectorAll(S("newPosts"))) {
+      if (!(first.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING)) break;
+      if (b.closest(S("post")) || b.closest(S("modal")) || b.disabled) continue;
+      if (b.querySelector("a[href], img, video, input, textarea, button, [role='button']")) continue;
+      const t = (b.textContent || "").trim();
+      if (!t || t.length > 60 || !/\p{Nd}/u.test(t)) continue;
+      const r = b.getBoundingClientRect();
+      if (r.height <= 0 || r.height > 120 || r.width < cw * 0.6) continue;
+      if (r.top < 0 || r.bottom > window.innerHeight || r.bottom > top + 1) continue;
+      return b;
+    }
+    return null;
+  };
+  let freshUntil = 0;
+  let freshTimer = 0;
+  const freshTick = () => {
+    if (Date.now() > freshUntil) {
+      clearInterval(freshTimer);
+      freshTimer = 0;
+      return;
+    }
+    if (capturing() || picking || !onX()) return;
+    let b = null;
+    try {
+      b = newPostsButton();
+    } catch (_) {}
+    if (!b) return;
+    freshUntil = 0; // once per refresh
+    b.click();
+  };
+  const watchNewPosts = (ms) => {
+    freshUntil = Date.now() + ms;
+    if (!freshTimer) freshTimer = setInterval(freshTick, 250);
+  };
+
+  // A new document (app start, real reload, coming back from another site):
+  // bar until X has drawn a post, and the button watched for a while after.
+  if (onX()) {
+    const LOAD_MS = 20000;
+    showBar(LOAD_MS);
+    watchNewPosts(30000);
+    let upAt = 0;
+    const loadTick = setInterval(() => {
+      mountBar();
+      let post = null;
+      try {
+        post = document.querySelector(S("post"));
+      } catch (_) {}
+      if (!upAt && started()) upAt = Date.now();
+      // A page without posts (messages, settings): a few seconds after X is up.
+      if (post || (upAt && Date.now() - upAt > 4000) || Date.now() - bornAt > LOAD_MS) {
+        clearInterval(loadTick);
+        endBar();
+      }
+    }, 250);
+  }
+
   // ---- new posts without loading the page again (Ctrl/Cmd+R)
   // Rust sends `paneful-refresh` (cancelable). Taken here when this page is
   // one of X's own menu pages (home, notifications, messages, ...): the menu
@@ -523,6 +669,22 @@
   // page is scrolled down). No new document, so nothing of the old page is
   // left behind in memory. Not taken (a post, someone's profile, a search,
   // X not up, another site): Rust's snippet reloads the page.
+  // The loading bar runs until a request to X's API (R.text("apiPath"))
+  // that began after the click has come back, at most SOFT_MS.
+  const SOFT_MS = 8000;
+  let softAt = 0; // performance.now() of the click while waiting, else 0
+  try {
+    new PerformanceObserver((list) => {
+      if (!softAt) return;
+      const api = R.text("apiPath");
+      for (const en of list.getEntries()) {
+        if (en.startTime < softAt || !String(en.name).includes(api)) continue;
+        softAt = 0;
+        endBar();
+        return;
+      }
+    }).observe({ type: "resource" });
+  } catch (_) {}
   const menuLinkHere = () => {
     const here = location.pathname.replace(/\/+$/, "") || "/";
     for (const a of document.querySelectorAll("a[href]")) {
@@ -543,6 +705,9 @@
     if (!a) return;
     e.preventDefault();
     window.scrollTo(0, 0);
+    softAt = performance.now();
+    showBar(SOFT_MS);
+    watchNewPosts(10000);
     a.click();
   });
 
@@ -553,7 +718,6 @@
   // a home page that doesn't start either doesn't loop; Cmd/Ctrl+R on a
   // stuck panel always goes (keydown above).
   const STUCK_MS = 15000;
-  const bornAt = Date.now();
   const STUCK_KEY = "paneful.stuckHome";
   const stuck = () => onX() && document.readyState !== "loading" && !started() && Date.now() - bornAt > 5000;
   const goHome = (why, force) => {
