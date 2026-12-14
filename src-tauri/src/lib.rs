@@ -1267,7 +1267,12 @@ fn go_js(url: &url::Url) -> String {
 /// cancelable). Not taken (panel.js can't do it on this page, or X isn't
 /// up): load the page again.
 const REFRESH_JS: &str = "(()=>{const e=new Event('paneful-refresh',{cancelable:true});\
-     if(window.dispatchEvent(e))location.reload();})()";
+     if(window.dispatchEvent(e)){window.dispatchEvent(new Event('paneful-loading'));location.reload();}})()";
+
+/// Sent to the page that is about to be loaded again: panel.js draws its
+/// loading bar on it (the old page stays on screen until the new one
+/// arrives, and the new one draws its own).
+const LOADING_JS: &str = "window.dispatchEvent(new Event('paneful-loading'))";
 
 /// The calling panel sat on X's loading logo and panel.js sent it to
 /// x.com/home (`why`: "timer" or "reload"). Log only.
@@ -1450,6 +1455,7 @@ async fn reload_label<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(),
         return recreate_panel(app, label).await;
     }
     let wv = app.get_webview(label).ok_or("no such panel")?;
+    let _ = wv.eval(LOADING_JS);
     wv.reload().map_err(|e| e.to_string())
 }
 

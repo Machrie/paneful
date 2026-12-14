@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "revision": 3,
+  "revision": 4,
   "selectors": {
     "post": "article[data-testid=\"tweet\"], article:not([data-testid]):not(article article)",
     "postWrap": "[data-href*=\"/status/\"]",
@@ -18,11 +18,13 @@
     "video": "[data-testid=\"videoPlayer\"], [data-testid=\"videoComponent\"], div:has(video[poster]):not(:has(div video))",
     "notifLink": "a[data-testid=\"AppTabBar_Notifications_Link\"], a[href=\"/notifications\"]",
     "dmLink": "a[data-testid=\"AppTabBar_DirectMessage_Link\"], a[href=\"/messages\"], a[href^=\"/i/chat\"]",
-    "badge": "div, span"
+    "badge": "div, span",
+    "newPosts": "[data-testid=\"cellInnerDiv\"] button, [data-testid=\"cellInnerDiv\"] [role=\"button\"], main:not([role=\"main\"]) button"
   },
   "text": {
     "avatarPath": "/profile_images/",
     "emojiPath": "/emoji/",
-    "hrefAttr": "data-href"
+    "hrefAttr": "data-href",
+    "apiPath": "/i/api/"
   }
 }
