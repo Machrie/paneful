@@ -10,7 +10,9 @@
 //!   that fails the checks rejects the whole file. The panel scripts only
 //!   ever pass these strings to querySelector / closest / matches,
 //!   String.includes and getAttribute, never to eval, Function, innerHTML
-//!   or a RegExp.
+//!   or a RegExp. `icons` (X's own button icons at rest, drawn by
+//!   capture.js over a button the user has pressed) are SVG path data:
+//!   path commands and numbers only, set as the `d` attribute of a <path>.
 //! - The app carries its own copy (built in from the same file). A failed
 //!   download, a bad file or a format this build doesn't know leaves the
 //!   built-in or the last good download in use. The last good download is
@@ -38,6 +40,7 @@ const FIRST_DELAY: Duration = Duration::from_secs(15);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_VALUE: usize = 400;
+const MAX_ICON: usize = 2000;
 
 /// Names the panel scripts look up (rules.js falls back to the built-in
 /// value for any name it doesn't get). Unknown names in a file are dropped,
@@ -58,6 +61,11 @@ pub const SELECTORS: &[&str] = &[
     "socialContext",
     "quoteBox",
     "actionBar",
+    // A repost / like / bookmark button the user has pressed (capture.js
+    // draws it at rest, tidyFor).
+    "repostOn",
+    "likeOn",
+    "bookmarkOn",
     "photo",
     "video",
     "notifLink",
@@ -76,6 +84,10 @@ pub const SELECTORS: &[&str] = &[
 /// on resource timing names; panel.js, end of the loading bar).
 pub const TEXTS: &[&str] = &["avatarPath", "emojiPath", "hrefAttr", "apiPath"];
 
+/// X's icons of the repost, like and bookmark buttons at rest (outline):
+/// the `d` of the one <path> in X's own <svg>, drawn in that svg's viewBox.
+pub const ICONS: &[&str] = &["repost", "like", "bookmark"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
@@ -91,6 +103,7 @@ pub struct Rules {
     pub source: Source,
     pub selectors: BTreeMap<String, String>,
     pub text: BTreeMap<String, String>,
+    pub icons: BTreeMap<String, String>,
 }
 
 /// For the settings screen.
@@ -113,6 +126,8 @@ struct File {
     selectors: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     text: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    icons: BTreeMap<String, serde_json::Value>,
 }
 
 /// Short printable ASCII, nothing that could close a string or start
@@ -123,10 +138,18 @@ fn value_ok(v: &str) -> bool {
         && v.bytes().all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'\\' | b'`' | b'<' | b'>'))
 }
 
+/// SVG path data: commands, numbers and their separators, nothing else.
+fn icon_ok(v: &str) -> bool {
+    !v.trim().is_empty()
+        && v.len() <= MAX_ICON
+        && v.bytes().all(|b| b.is_ascii_digit() || b" .,-MmLlHhVvCcSsQqTtAaZz".contains(&b))
+}
+
 fn pick(
     from: &BTreeMap<String, serde_json::Value>,
     names: &[&str],
     base: Option<&BTreeMap<String, String>>,
+    value_ok: fn(&str) -> bool,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for &n in names {
@@ -160,8 +183,9 @@ pub fn parse(bytes: &[u8], source: Source, base: Option<&Rules>) -> Result<Rules
     Ok(Rules {
         revision: f.revision,
         source,
-        selectors: pick(&f.selectors, SELECTORS, base.map(|b| &b.selectors))?,
-        text: pick(&f.text, TEXTS, base.map(|b| &b.text))?,
+        selectors: pick(&f.selectors, SELECTORS, base.map(|b| &b.selectors), value_ok)?,
+        text: pick(&f.text, TEXTS, base.map(|b| &b.text), value_ok)?,
+        icons: pick(&f.icons, ICONS, base.map(|b| &b.icons), icon_ok)?,
     })
 }
 
@@ -352,6 +376,7 @@ mod tests {
         let b = builtin();
         assert_eq!(b.selectors.len(), SELECTORS.len());
         assert_eq!(b.text.len(), TEXTS.len());
+        assert_eq!(b.icons.len(), ICONS.len());
         assert_eq!(b.source, Source::Builtin);
     }
 
@@ -369,6 +394,12 @@ mod tests {
         assert_eq!(r.selectors["photo"], b.selectors["photo"]);
         assert!(!r.selectors.contains_key("extra"));
         assert_eq!(r.text, b.text);
+        // a file from before the icons: the built-in ones
+        assert_eq!(r.icons, b.icons);
+        let r = parse(br#"{"format":1,"revision":9,"icons":{"like":"M1 2l3-4.5z","x":"M0 0"}}"#, Source::Remote, Some(&b)).unwrap();
+        assert_eq!(r.icons["like"], "M1 2l3-4.5z");
+        assert_eq!(r.icons["repost"], b.icons["repost"]);
+        assert!(!r.icons.contains_key("x"));
     }
 
     #[test]
@@ -388,11 +419,17 @@ mod tests {
             br#"{"format":1,"revision":9,"selectors":{"post":"a\u2028"}}"#,
             br#"{"format":1,"revision":9,"selectors":{"post":"\u00e9"}}"#,
             br#"{"format":1,"revision":9,"text":{"emojiPath":"a\nb"}}"#,
+            br#"{"format":1,"revision":9,"icons":{"like":1}}"#,
+            br#"{"format":1,"revision":9,"icons":{"like":""}}"#,
+            br#"{"format":1,"revision":9,"icons":{"like":"M0 0 <x"}}"#,
+            br#"{"format":1,"revision":9,"icons":{"like":"url(x)"}}"#,
         ];
         for f in bad {
             assert!(parse(f, Source::Remote, Some(&b)).is_err(), "{}", String::from_utf8_lossy(f));
         }
         let big = format!(r#"{{"format":1,"revision":9,"selectors":{{"post":"{}"}}}}"#, "a".repeat(MAX_VALUE + 1));
+        assert!(parse(big.as_bytes(), Source::Remote, Some(&b)).is_err());
+        let big = format!(r#"{{"format":1,"revision":9,"icons":{{"like":"M{}"}}}}"#, "1 ".repeat(MAX_ICON));
         assert!(parse(big.as_bytes(), Source::Remote, Some(&b)).is_err());
         let huge = format!(r#"{{"format":1,"revision":9,"pad":"{}"}}"#, "a".repeat(MAX_BYTES));
         assert!(parse(huge.as_bytes(), Source::Remote, Some(&b)).is_err());
@@ -404,5 +441,6 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["source"], "builtin");
         assert!(v["selectors"]["post"].is_string());
+        assert!(v["icons"]["like"].is_string());
     }
 }

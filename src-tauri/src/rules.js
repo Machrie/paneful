@@ -3,10 +3,12 @@
 // CSS selectors and URL fragments those scripts use to find posts, names,
 // avatars, photos and videos. The rules are data only: they are passed to
 // querySelector / closest / matches, String.includes and getAttribute,
-// nothing else.
+// nothing else. The icons (X's own button icons at rest, for capture.js)
+// are SVG path data, checked to be nothing but path commands and numbers,
+// and only ever set as the `d` attribute of a <path>.
 //
-// window[Symbol.for("paneful.rules")] = { sel(name), text(name), revision,
-//   permalink(post) }
+// window[Symbol.for("paneful.rules")] = { sel(name), text(name), icon(name),
+//   revision, permalink(post) }
 // - /*BUILTIN*/ is the copy built into the app, /*RULES*/ the rules in
 //   effect when the panel was created (maybe a newer download).
 // - On every page load and on the `paneful-rules` event, the current
@@ -27,7 +29,8 @@
       return false;
     }
   };
-  let cur = { revision: 0, selectors: {}, text: {} };
+  const PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9 .,-]{1,2000}$/;
+  let cur = { revision: 0, selectors: {}, text: {}, icons: {} };
   const take = (r) => {
     if (!r || typeof r !== "object") return;
     const sel = {};
@@ -40,7 +43,12 @@
       const v = r.text && r.text[k];
       text[k] = typeof v === "string" && v ? v : BUILTIN.text[k];
     }
-    cur = { revision: Number(r.revision) || 0, selectors: sel, text };
+    const icons = {};
+    for (const k in BUILTIN.icons) {
+      const v = r.icons && r.icons[k];
+      icons[k] = typeof v === "string" && PATH_RE.test(v) ? v : BUILTIN.icons[k];
+    }
+    cur = { revision: Number(r.revision) || 0, selectors: sel, text, icons };
   };
   take(BUILTIN);
   take(/*RULES*/null);
@@ -85,6 +93,7 @@
   const api = Object.freeze({
     sel: (k) => cur.selectors[k],
     text: (k) => cur.text[k],
+    icon: (k) => cur.icons[k],
     permalink,
     get revision() {
       return cur.revision;
