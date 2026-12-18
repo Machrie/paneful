@@ -18,6 +18,11 @@
 //      screenshot; if anything moved, the shot is dropped and retaken, so a
 //      frame where a mask may be off is never kept
 //
+// What says something about the person capturing, not about the post, is
+// left out of both pictures: X's line over a post ("재게시했습니다", "OO 님이
+// 재게시함", "고정됨") is cut off, and a repost / like / bookmark button the
+// user has pressed is drawn as if it had not been (tidyFor).
+//
 // The picture is put together oldest post first: a profile shows the newest
 // on top, but a picture is read top to bottom. Reposts and pinned posts keep
 // their place (their time says nothing about where they are), a thread stays
@@ -220,9 +225,10 @@
     return "rgb(0, 0, 0)";
   }
 
-  function textMask(el, rects, text) {
+  // color: drawn in this color instead of the covered text's own.
+  function textMask(el, rects, text, color) {
     const cs = getComputedStyle(el);
-    return { kind: "text", rects: [...rects].filter((r) => r.width > 0 && r.height > 0), text, cs, bg: bgOf(el) };
+    return { kind: "text", rects: [...rects].filter((r) => r.width > 0 && r.height > 0), text, cs, color, bg: bgOf(el) };
   }
 
   // Ranges of `re` matches in the text nodes of root (not inside links).
@@ -277,6 +283,62 @@
       for (const { range, match, node } of rangesIn(t, re)) {
         const text = match.startsWith("@") ? `@익명${P.n(match.slice(1))}` : `익명${P.names.get(match)}`;
         out.push(textMask(node.parentElement, range.getClientRects(), text));
+      }
+    }
+    return out;
+  }
+
+  // The action bar of the post itself (not of a post quoted in it): the
+  // lowest one with a size.
+  function actionBarOf(article) {
+    const qbox = quoteBoxOf(article);
+    let bar = null;
+    let rect = null;
+    for (const g of article.querySelectorAll(S("actionBar"))) {
+      if (qbox && qbox.contains(g)) continue;
+      const b = g.getBoundingClientRect();
+      if (b.height > 0 && (!rect || b.bottom > rect.bottom)) [bar, rect] = [g, b];
+    }
+    return bar ? { bar, rect } : null;
+  }
+
+  // Masks that draw the user's own repost / like / bookmark as not pressed:
+  // X's icon for the button at rest (its outline, from the X screen rules)
+  // and the count, both in the color of a button of the same bar that is
+  // not pressed. In both pictures: who pressed what is about the person
+  // capturing, not about the post. The count keeps its number.
+  const ON = [
+    ["repostOn", "repost"],
+    ["likeOn", "like"],
+    ["bookmarkOn", "bookmark"],
+  ];
+  const onSel = () => ON.map(([k]) => S(k)).join(", ");
+  const VIEWBOX_RE = /^[0-9. ]{1,40}$/;
+  function tidyFor(article) {
+    const ab = actionBarOf(article);
+    if (!ab) return [];
+    const pressed = ON.flatMap(([k, icon]) => [...ab.bar.querySelectorAll(S(k))].map((el) => ({ el, icon })));
+    if (!pressed.length) return [];
+    // A button at rest in the same bar gives the color (reply, share).
+    const all = onSel();
+    const rest = [...ab.bar.querySelectorAll("svg")].find((v) => !v.closest(all));
+    if (!rest) return [];
+    const color = getComputedStyle(rest).color;
+    const out = [];
+    for (const { el, icon } of pressed) {
+      const svg = el.querySelector("svg");
+      const d = R.icon(icon);
+      const box = svg && svg.getBoundingClientRect();
+      const vb = svg && (svg.getAttribute("viewBox") || "");
+      if (!d || !box || box.width <= 0 || !VIEWBOX_RE.test(vb)) continue;
+      out.push({ kind: "icon", rects: [box], d, viewBox: vb, color, bg: bgOf(svg.parentElement || svg) });
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const text = n.nodeValue.trim();
+        if (!text || !n.parentElement) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        out.push(textMask(n.parentElement, [r.getBoundingClientRect()], text, color));
       }
     }
     return out;
@@ -375,6 +437,15 @@
           );
           c.textContent = String(m.n);
           d.append(c);
+        } else if (m.kind === "icon") {
+          const NS = "http://www.w3.org/2000/svg";
+          const v = document.createElementNS(NS, "svg");
+          v.setAttribute("viewBox", m.viewBox);
+          css(v, `position:absolute;left:1px;top:1px;width:${r.width}px;height:${r.height}px;fill:${m.color};`);
+          const path = document.createElementNS(NS, "path");
+          path.setAttribute("d", m.d);
+          v.append(path);
+          d.append(v);
         } else if (i === 0 && m.text) {
           // Same font and color as the text it covers, shrunk to fit.
           const cs = m.cs;
@@ -386,7 +457,7 @@
           css(
             t,
             `position:absolute;left:1px;top:0;height:100%;display:flex;align-items:center;white-space:nowrap;` +
-              `font-family:${cs.fontFamily};font-weight:${cs.fontWeight};font-size:${size}px;color:${cs.color};`,
+              `font-family:${cs.fontFamily};font-weight:${cs.fontWeight};font-size:${size}px;color:${m.color || cs.color};`,
           );
           t.textContent = m.text;
           d.append(t);
@@ -616,21 +687,49 @@
   }
 
   // ------------------------------------------------ shoot pass
+  // Where a post starts in the picture: under X's line over it ("재게시
+  // 했습니다", "OO 님이 재게시함", "고정됨"), with the space X leaves over a
+  // post that has no such line. px from the post's top; 0 without a line.
+  const TOP_PAD = 12;
+  function startOf(a, r) {
+    const qbox = quoteBoxOf(a);
+    const un = [...a.querySelectorAll(S("userName"))].find((u) => !(qbox && qbox.contains(u)));
+    if (!un) return 0;
+    let head = un.getBoundingClientRect().top;
+    const av = [...a.querySelectorAll(S("avatar"))].find((x) => !(qbox && qbox.contains(x)));
+    if (av) head = Math.min(head, av.getBoundingClientRect().top);
+    let line = null;
+    for (const s of a.querySelectorAll(S("socialContext"))) {
+      if (qbox && qbox.contains(s)) continue;
+      const b = s.getBoundingClientRect();
+      if (b.height > 0 && b.bottom <= head + 1 && (line === null || b.bottom > line)) line = b.bottom;
+    }
+    if (line === null) return 0;
+    return Math.max(0, Math.max(line, head - TOP_PAD) - r.top);
+  }
+
   // Where a post ends in the picture. Under the action bar of the post a
   // page is about, X puts its own rows (reply sort "관련 있음", "인용 보기");
-  // they are not part of the post, so the picture stops a little under the
-  // action bar. Anything else keeps its full height.
+  // they are not part of the post, so the picture stops under the action
+  // bar: a little under it, but never lower than where that row's text
+  // starts (the row can sit right against the bar). Anything else keeps its
+  // full height.
   function endOf(a, r) {
-    const qbox = quoteBoxOf(a);
-    let bar = null;
-    for (const g of a.querySelectorAll(S("actionBar"))) {
-      if (qbox && qbox.contains(g)) continue;
-      const b = g.getBoundingClientRect();
-      if (b.height > 0 && (!bar || b.bottom > bar.bottom)) bar = b;
+    const ab = actionBarOf(a);
+    if (!ab) return r.bottom;
+    const bar = ab.rect;
+    let end = bar.bottom + 12;
+    if (end >= r.bottom - 8) return r.bottom;
+    const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (!n.nodeValue.trim()) continue;
+      if (!(ab.bar.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) || ab.bar.contains(n)) continue;
+      range.selectNodeContents(n);
+      const t = range.getBoundingClientRect();
+      if (t.height > 0 && t.top >= bar.bottom - 1 && t.top < end) end = t.top;
     }
-    if (!bar) return r.bottom;
-    const end = bar.bottom + 12;
-    return end < r.bottom - 8 ? end : r.bottom;
+    return Math.max(end, bar.bottom);
   }
 
   // Rectangles of the posts in `keys` visible now, from the cursor down.
@@ -645,7 +744,7 @@
       if (!a) break; // not rendered yet: scroll on
       const r = a.getBoundingClientRect();
       const end = endOf(a, r);
-      const off = i === cur.i ? cur.off : 0;
+      const off = Math.max(i === cur.i ? cur.off : 0, startOf(a, r));
       if (off >= end - r.top - 0.5) {
         next = { i: i + 1, off: 0 };
         continue;
@@ -733,13 +832,17 @@
       const p = plan(keys, cur);
       if (!p || !p.crops.length) return null;
       const arts = [...new Set(p.crops.map((c) => c.a))];
-      maskLayer.replaceChildren();
       banner.style.display = "none";
+      // Both copies: the user's own pressed buttons drawn at rest.
+      const tidy = arts.flatMap(tidyFor);
+      const sig0 = signature(p.crops, tidy);
+      const calm = () => signature(p.crops, arts.flatMap(tidyFor)) === sig0;
+      drawMasks(tidy);
       await frames();
-      const sig0 = signature(p.crops);
-      const plain = await shot(p.crops, false);
-      if (signature(p.crops) !== sig0) {
-        await call("capture_drop", { id: plain.id });
+      const plain = calm() ? await shot(p.crops, false) : null;
+      if (!plain || !calm()) {
+        if (plain) await call("capture_drop", { id: plain.id });
+        maskLayer.replaceChildren();
         await settle(150);
         continue;
       }
@@ -747,9 +850,9 @@
       // measured, shoot, check again.
       const masks = arts.flatMap((a) => masksFor(a, P));
       const sig1 = signature(p.crops, masks);
-      drawMasks(masks);
+      drawMasks([...masks, ...tidy]);
       await frames();
-      const still = () => signature(p.crops) === sig0 && signature(p.crops, remeasure(arts, P)) === sig1;
+      const still = () => calm() && signature(p.crops, remeasure(arts, P)) === sig1;
       const masked = still() ? await shot(p.crops, true) : null;
       const ok = masked && still();
       maskLayer.replaceChildren();
